@@ -37,21 +37,22 @@ It will not delete manually created rules or rules that merely contain `cf-ip-ac
 
 ### 1. Install the CLI
 
-From this checkout:
+Install with [`uv`](https://docs.astral.sh/uv/) using a uv-managed Python so Homebrew Python upgrades or removals cannot break the LaunchAgent's interpreter:
 
 ```bash
-cd /Users/alejandro/Developer/GitHub/AlejandroAkbal/cf-ip-access-sync
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -e .
+uv python install 3.12
+uv tool install --python-preference only-managed --python 3.12 \
+  "git+https://github.com/AlejandroAkbal/cf-ip-access-sync.git"
 ```
 
-Or install the private GitHub repo with `pipx`:
+Why not a Homebrew-linked `.venv` or default `pipx`? On macOS, `brew upgrade` replaces `/opt/homebrew/opt/python@3.x` paths, leaving virtualenv symlinks dangling so `launchd` fails to spawn the process silently with exit code `78` (`posix_spawn` ENOENT) and empty logs. Pinning `--python-preference only-managed` keeps the interpreter inside `uv`'s standalone toolchain directory, isolated from Homebrew.
+
+For local development from a checkout:
 
 ```bash
-brew install pipx
-pipx ensurepath
-pipx install "git+ssh://git@github.com/AlejandroAkbal/cf-ip-access-sync.git"
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e '.[dev]'
 ```
 
 Check that the command is available:
@@ -143,11 +144,37 @@ cf-ip-access-sync install-agent --profile work --interval 900
 
 ## Daily Use
 
-Check current state:
+Check current state (human-readable or machine-readable JSON):
 
 ```bash
 cf-ip-access-sync status --profile work
+cf-ip-access-sync status --profile work --json
 ```
+
+`status` computes an overall `health` (`ok`, `stale`, or `failed`) from the current public IP, Cloudflare's managed rule, and the local sync state file. If the last successful sync timestamp is older than `2 * interval_seconds + 60` seconds (or `--stale-after <seconds>`), health becomes `stale` even if the IP has not changed.
+
+## Menu Bar Status (SwiftBar)
+
+To keep sync health visible in the macOS menu bar independently of the LaunchAgent, use [SwiftBar](https://github.com/swiftbar/SwiftBar) with the bundled plugin in `integrations/swiftbar/cf-ip-access-sync.1m.sh`:
+
+```bash
+brew install --cask swiftbar
+mkdir -p ~/.config/swiftbar
+cp integrations/swiftbar/cf-ip-access-sync.1m.sh ~/.config/swiftbar/
+chmod +x ~/.config/swiftbar/cf-ip-access-sync.1m.sh
+```
+
+Point SwiftBar at `~/.config/swiftbar` on first launch. The plugin refreshes every minute on macOS's system Python (`/usr/bin/python3`), calls `cf-ip-access-sync status --json`, and independently checks the local `<profile>.state.json` timestamp:
+
+- Green (`CF OK`): IP matches Cloudflare and last success is fresh.
+- Red (`CF STALE`): last successful sync is missing or older than the staleness threshold.
+- Red (`CF FAIL`): IP mismatch, Cloudflare/Keychain error, or the CLI binary failed to start.
+
+Optional environment overrides for the plugin:
+
+- `CF_IP_SYNC_PROFILE`: profile name (defaults to the sole configured profile in `config.json`, or `default`).
+- `CF_IP_SYNC_BIN`: explicit path to `cf-ip-access-sync`.
+- `CF_IP_SYNC_STALE_AFTER`: override staleness threshold in seconds.
 
 Run a manual sync:
 
@@ -237,6 +264,12 @@ Lock file:
 
 ```text
 ~/Library/Application Support/cf-ip-access-sync/<profile>.lock
+```
+
+Sync state file (last attempt, last success timestamp, last error):
+
+```text
+~/Library/Application Support/cf-ip-access-sync/<profile>.state.json
 ```
 
 LaunchAgent:
