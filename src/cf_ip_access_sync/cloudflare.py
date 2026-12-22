@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from http.client import HTTPException
 import ipaddress
 import json
 from typing import Any
@@ -67,8 +68,8 @@ def build_access_rule_payload(target: str, value: str, mode: str, notes: str) ->
 
 class CloudflareClient:
     def __init__(self, token: str, base_url: str = API_BASE_URL, timeout: float = 15.0):
-        if not token:
-            raise CloudflareAPIError("Cloudflare API token is missing")
+        if not token or any(not (0x21 <= ord(ch) <= 0x7E) for ch in token):
+            raise CloudflareAPIError("Cloudflare API token is missing or invalid")
         self._token = token
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
@@ -136,13 +137,6 @@ class CloudflareClient:
             return str(result.get("id") or rule_id)
         return rule_id
 
-    def verify_token(self) -> bool:
-        try:
-            self._request("GET", "/user/tokens/verify")
-        except CloudflareAPIError:
-            return False
-        return True
-
     def _request(
         self,
         method: str,
@@ -171,6 +165,9 @@ class CloudflareClient:
             raise CloudflareAPIError(f"Cloudflare HTTP {exc.code}: {_format_error_body(error_body)}") from exc
         except URLError as exc:
             raise CloudflareAPIError(f"Cloudflare network error: {exc.reason}") from exc
+        except (HTTPException, ValueError, UnicodeEncodeError) as exc:
+            msg = str(exc).replace(self._token, "[redacted]")
+            raise CloudflareAPIError(f"Cloudflare request failed: {msg}") from None
         try:
             data = json.loads(raw_body)
         except json.JSONDecodeError as exc:

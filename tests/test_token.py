@@ -7,7 +7,6 @@ import pytest
 
 from cf_ip_access_sync.token import (
     TokenError,
-    delete_token,
     get_token,
     resolve_token,
     store_token,
@@ -67,8 +66,38 @@ def test_resolve_token_prefers_env_then_file_then_missing(monkeypatch, tmp_path)
     assert resolve_token("work", home=tmp_path) == ("env-token", "env")
 
 
-def test_delete_token_removes_existing_file(tmp_path):
-    assert delete_token("work", home=tmp_path) is False
-    store_token("work", "file-token", home=tmp_path)
-    assert delete_token("work", home=tmp_path) is True
-    assert get_token("work", home=tmp_path) is None
+@pytest.mark.parametrize(
+    "bad_token",
+    [
+        "secret-line1\nsecret-line2",
+        "secret part",
+        "secret\tpart",
+        "secret\x00part",
+        "\x07secret",
+        "secret\x7fpart",
+        "secretépart",
+        "\u00a0secret",
+    ],
+)
+def test_store_token_rejects_internal_whitespace_control_chars_and_non_ascii(tmp_path, bad_token):
+    with pytest.raises(TokenError) as exc_info:
+        store_token("work", bad_token, home=tmp_path)
+    assert "secret" not in str(exc_info.value)
+    assert not token_path("work", home=tmp_path).exists()
+
+
+def test_get_and_resolve_token_reject_malformed_values_without_leaking(monkeypatch, tmp_path):
+    path = token_path("work", home=tmp_path)
+    path.parent.mkdir(parents=True, mode=0o700)
+    path.write_text("secret-a\nsecret-b\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+
+    with pytest.raises(TokenError) as file_exc:
+        get_token("work", home=tmp_path)
+    assert "secret-a" not in str(file_exc.value)
+    assert "secret-b" not in str(file_exc.value)
+
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "secret-env line2")
+    with pytest.raises(TokenError) as env_exc:
+        resolve_token("work", home=tmp_path)
+    assert "secret-env" not in str(env_exc.value)

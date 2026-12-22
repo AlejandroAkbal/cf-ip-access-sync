@@ -10,7 +10,6 @@ This is a Python 3.11+ CLI package. Runtime code lives in `src/cf_ip_access_sync
 - `cloudflare.py`: Cloudflare API client and payload helpers.
 - `config.py`, `token.py`, `state.py`, `launchd.py`: local config, `0600` token file storage, sync state tracking, and LaunchAgent support.
 - `tests/`: pytest coverage for CLI behavior, sync safety, payloads, IP detection, setup, and launchd plist generation.
-- `docs/superpowers/`: design specs and implementation plans.
 
 ## Build, Test, and Development Commands
 

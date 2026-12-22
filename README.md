@@ -2,7 +2,7 @@
 
 Keep your current Mac public IP allowed in Cloudflare with one account-level IP Access Rule.
 
-`cf-ip-access-sync` is a small macOS CLI for laptops with changing public IPs. It detects your current public IP, stores your Cloudflare API token in a `0600` per-profile token file (so background LaunchAgents never trigger macOS Keychain password prompts), and creates or updates a Cloudflare account-level IP Access Rule using:
+`cf-ip-access-sync` is a small macOS CLI for laptops with changing public IPs. It detects your current public IP, stores your Cloudflare API token in a `0600` per-profile token file, and creates or updates a Cloudflare account-level IP Access Rule using:
 
 ```text
 mode = whitelist
@@ -166,15 +166,17 @@ curl -fsSL https://raw.githubusercontent.com/AlejandroAkbal/cf-ip-access-sync/ma
 chmod +x ~/.config/swiftbar/cf-ip-access-sync.1m.sh
 ```
 
-Point SwiftBar at `~/.config/swiftbar` on first launch. The plugin refreshes every minute on macOS's system Python (`/usr/bin/python3`), calls `cf-ip-access-sync status --local --json` (no network or Keychain calls every minute), and independently checks the local `<profile>.state.json` timestamp:
+Point SwiftBar at `~/.config/swiftbar` on first launch. The plugin refreshes every minute and runs `cf-ip-access-sync status --local --swiftbar` (no network or Keychain calls every minute; falls back to the red icon if the CLI is missing, fails, or hangs):
 
-- Monochrome shield (`checkmark.shield`): healthy and fresh — icon-only, adapts to Light/Dark mode.
-- Orange shield (`exclamationmark.shield.fill`): last successful sync is missing or older than the staleness threshold.
-- Red shield (`xmark.shield.fill`): last sync failed, token file is missing or has insecure permissions, config is corrupt, or the CLI binary failed to start.
+- Monochrome shield (`checkmark.shield`): last recorded sync succeeded and is within the staleness limit — icon-only, adapts to Light/Dark mode.
+- Orange shield (`:exclamationmark.shield.fill:`): last successful sync is missing, in the future, or older than the staleness limit.
+- Red shield (`:xmark.shield.fill:`): last sync failed, token file is missing or has insecure permissions, config is corrupt, or the CLI failed to run.
 
-Use **Sync Now** in the dropdown to run an immediate sync, or **Check Live Status** to verify live against Cloudflare in Terminal.
+Because the menu checks local state every minute instead of querying Cloudflare, a changed IP or deleted rule can still show OK for up to one sync interval plus 1 minute while the LaunchAgent is running, or up to `2 * interval_seconds + 60` seconds plus 1 minute (about 32 minutes at the 900 s default, or 12 minutes at 300 s) if the LaunchAgent stops.
 
-After the Mac sleeps longer than the staleness limit, the menu bar can show the orange stale icon for up to one sync interval after wake. It shows the red icon if the first sync runs before the network is back. The next successful sync clears both, or click **Sync Now**.
+The dropdown displays **Last synced IP** and **Last sync** age, with **Sync Now** to run an immediate sync and **Check Live Status** to verify live against Cloudflare in Terminal.
+
+After sleep longer than the staleness limit, the icon can stay orange for up to one sync interval (or turn red if the first sync runs before the network is back) until the next successful sync or **Sync Now**.
 
 Optional environment overrides for the plugin:
 
@@ -291,13 +293,11 @@ Logs:
 ~/Library/Logs/cf-ip-access-sync/<profile>.err.log
 ```
 
-Token file (`0600`, inside a `0700` directory; never stored in `config.json`):
+Token file (`0600` in a `0700` dir; never in `config.json`, avoids macOS Keychain prompts under LaunchAgents):
 
 ```text
 ~/Library/Application Support/cf-ip-access-sync/<profile>.token
 ```
-
-Why a `0600` file instead of macOS Keychain? Background LaunchAgents running via ad-hoc-signed Python builds (such as `uv`-managed standalone Python) fail macOS Keychain ACL checks across interpreter changes and locked login keychains, popping up modal password prompts while you are away. A user-only `0600` token file on a FileVault-encrypted Mac matches `~/.ssh` and `~/.aws/credentials` and never prompts.
 
 ## Troubleshooting
 
@@ -380,21 +380,36 @@ cf-ip-access-sync install-agent --profile work --interval 900
 
 ### Token Missing or Migrating from Keychain
 
-Store (or update) the token for an existing profile without changing its interval or other settings:
+Store or update the token for an existing profile without changing its other settings:
 
 ```bash
-printf '%s' '<cloudflare_api_token>' | cf-ip-access-sync configure \
-  --profile work \
-  --token-stdin
+read -rs T; printf '%s' "$T" | cf-ip-access-sync configure --profile work --token-stdin; unset T
 ```
 
-To migrate an older install from macOS Keychain to the `0600` token file and remove the old Keychain entry:
+To migrate an existing Keychain install (replace `work` with your profile name):
 
-```bash
-security find-generic-password -s "cf-ip-access-sync:work" -w \
-  | cf-ip-access-sync configure --profile work --token-stdin
-security delete-generic-password -s "cf-ip-access-sync:work"
-```
+1. Create a second Cloudflare token. Keep the old token and the Keychain item until step 7.
+2. Install the new CLI. Automatic syncs fail until step 3; your Cloudflare rule is not changed.
+3. Store the new token (no macOS prompt, works over SSH):
+   ```bash
+   read -rs T; printf '%s' "$T" | cf-ip-access-sync configure --profile work --token-stdin; unset T
+   ```
+4. Verify the LaunchAgent dry run shows `token_source=file` and exits 0 (a dry run does not clear a recorded failure):
+   ```bash
+   cf-ip-access-sync test-agent --profile work
+   ```
+5. Trigger a real sync and confirm `status --profile work` shows a new `last_success_at` and `matches_current=true`:
+   ```bash
+   launchctl kickstart -k gui/$(id -u)/com.cf-ip-access-sync.work
+   cf-ip-access-sync status --profile work
+   ```
+6. Install the SwiftBar plugin and wait for one more automatic sync to succeed.
+7. Only after that automatic sync succeeds, delete the old Keychain item as a separate step and revoke the old token:
+   ```bash
+   security delete-generic-password -s "cf-ip-access-sync:work"
+   ```
+
+To reuse the old token instead of creating a second one, run `security find-generic-password -s "cf-ip-access-sync:work" -w` at the Mac's screen (expect a password prompt there; over SSH it will usually fail), pipe it into step 3, and still run step 7 separately only after step 6 succeeds.
 
 If the token file permissions are too open, fix them with:
 
@@ -402,11 +417,7 @@ If the token file permissions are too open, fix them with:
 chmod 600 ~/Library/Application\ Support/cf-ip-access-sync/<profile>.token
 ```
 
-For a one-off command, override the token file with an environment variable:
-
-```bash
-CLOUDFLARE_API_TOKEN='<cloudflare_api_token>' cf-ip-access-sync status --profile work
-```
+For a one-off override, set `CLOUDFLARE_API_TOKEN='<cloudflare_api_token>'`.
 
 ## Development
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -27,7 +27,9 @@ def parse_iso_utc(value: str | None) -> datetime | None:
         parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
-    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def default_stale_after_seconds(interval_seconds: int) -> int:
@@ -44,18 +46,44 @@ class SyncState:
     families: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "profile": self.profile,
+            "last_attempt_at": self.last_attempt_at,
+            "last_success_at": self.last_success_at,
+            "last_result": self.last_result,
+            "last_error": self.last_error,
+            "families": dict(self.families),
+        }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], profile: str) -> "SyncState":
+    def from_dict(cls, data: dict[str, Any], profile: str) -> "SyncState | None":
+        raw_profile = data.get("profile")
+        if raw_profile is not None and not isinstance(raw_profile, str):
+            return None
+        for key in ("last_attempt_at", "last_success_at", "last_result", "last_error"):
+            value = data.get(key)
+            if value is not None and not isinstance(value, str):
+                return None
         raw_families = data.get("families")
+        families: dict[str, dict[str, Any]] = {}
+        if raw_families is not None:
+            if not isinstance(raw_families, dict):
+                return None
+            for family, info in raw_families.items():
+                if not isinstance(family, str) or not isinstance(info, dict):
+                    return None
+                for field_name in ("current_ip", "action", "rule_id", "detail"):
+                    val = info.get(field_name)
+                    if val is not None and not isinstance(val, str):
+                        return None
+                families[family] = dict(info)
         return cls(
-            profile=str(data.get("profile") or profile),
+            profile=raw_profile or profile,
             last_attempt_at=data.get("last_attempt_at"),
             last_success_at=data.get("last_success_at"),
             last_result=data.get("last_result"),
             last_error=data.get("last_error"),
-            families=dict(raw_families) if isinstance(raw_families, dict) else {},
+            families=families,
         )
 
 
@@ -64,10 +92,13 @@ def load_sync_state(profile: str, home: Path | None = None) -> SyncState | None:
     if not path.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        with path.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
-    return SyncState.from_dict(data, profile=profile) if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    return SyncState.from_dict(data, profile=profile)
 
 
 def save_sync_state(state: SyncState, home: Path | None = None) -> Path:
@@ -83,16 +114,16 @@ def record_sync_success(
     home: Path | None = None,
 ) -> SyncState:
     timestamp = format_iso_utc(now)
-    families = {
-        result.family: {
+    families: dict[str, dict[str, Any]] = {}
+    for result in results:
+        if result.action == "duplicate_deleted":
+            continue
+        families[result.family] = {
             "current_ip": result.current_ip,
             "action": result.action,
             "rule_id": result.rule_id,
             "detail": result.detail or None,
         }
-        for result in results
-        if result.action != "duplicate_deleted"
-    }
     state = SyncState(
         profile=profile,
         last_attempt_at=timestamp,
@@ -139,7 +170,8 @@ def evaluate_health(
 ) -> tuple[str, str, int | None]:
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     last_success = parse_iso_utc(state.last_success_at if state else None)
-    age_seconds = max(0, int((current_time - last_success).total_seconds())) if last_success is not None else None
+    delta_seconds = (current_time - last_success).total_seconds() if last_success is not None else None
+    age_seconds = int(delta_seconds) if delta_seconds is not None else None
 
     if token_source == "missing":
         return "failed", "Cloudflare token missing", age_seconds
@@ -148,18 +180,21 @@ def evaluate_health(
 
     if live:
         for family in configured_families:
-            info = families_status.get(family) or {}
-            if not info.get("current_ip"):
+            family_info = families_status.get(family) or {}
+            if not family_info.get("current_ip"):
                 return "failed", f"could not detect public {family} address", age_seconds
-            if not info.get("covered"):
+            if not family_info.get("covered"):
                 return "failed", f"Cloudflare rule for {family} does not match current IP", age_seconds
 
     if state is not None and state.last_result == "error":
         return "failed", state.last_error or "last sync failed", age_seconds
 
-    if age_seconds is None:
+    if delta_seconds is None:
         return "stale", "no recorded successful sync yet", None
-    if age_seconds > stale_after_seconds:
+    if delta_seconds < 0:
+        ahead = max(1, int(-delta_seconds))
+        return "stale", f"last sync timestamp is in the future ({ahead}s ahead)", -ahead
+    if age_seconds is not None and age_seconds > stale_after_seconds:
         return "stale", f"last sync was {age_seconds}s ago (limit {stale_after_seconds}s)", age_seconds
 
     return "ok", "synced and fresh", age_seconds

@@ -219,6 +219,7 @@ def test_status_local_json_skips_network_and_checks_token_and_state(monkeypatch,
     assert payload["health"] == "ok"
     assert payload["token_source"] == "file"
     assert payload["current_ip"] == EXAMPLE_CURRENT_IP
+    assert payload["cloudflare_ip"] is None
     assert payload["ip_matches"] is None
 
     # Human-readable --local output
@@ -261,10 +262,75 @@ def test_configure_token_only_preserves_existing_profile_settings(monkeypatch, t
     assert rc == 0
     out = capsys.readouterr().out
     assert "token_source=file" in out
+    assert "migrated-token" not in out
     assert get_token("laptop", home=tmp_path) == "migrated-token"
     cfg = load_profile_config("laptop")
     assert cfg.interval_seconds == 300
     assert cfg.ip_versions == ["ipv4", "ipv6"]
+
+
+def test_configure_rejects_malformed_token_without_overwriting_or_leaking(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    save_profile_config(ProfileConfig(account_id="abc123def456", profile="laptop", interval_seconds=300))
+    store_token("laptop", "good-existing-token", home=tmp_path)
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("bad-secret-1\nbad-secret-2\n"))
+
+    rc = cli.main(["configure", "--profile", "laptop", "--token-stdin"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "bad-secret" not in captured.out
+    assert "bad-secret" not in captured.err
+    assert get_token("laptop", home=tmp_path) == "good-existing-token"
+
+
+def test_sync_records_unexpected_failure_and_never_leaks_token(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
+    save_profile_config(ProfileConfig(account_id="abc123def456", profile="laptop", interval_seconds=300))
+    secret = "super-secret-token-value"
+    store_token("laptop", secret, home=tmp_path)
+    monkeypatch.setattr(cli, "detect_public_ip", lambda family: EXAMPLE_CURRENT_IP)
+
+    class ExplodingClient:
+        def __init__(self, token):
+            self.token = token
+
+        def list_access_rules(self, account_id, notes=None, page=1, per_page=50):
+            raise ValueError(f"Invalid header value b'Bearer {self.token}'")
+
+    monkeypatch.setattr(cli, "CloudflareClient", ExplodingClient)
+
+    rc = cli.main(["sync", "--profile", "laptop"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert secret not in captured.out
+    assert secret not in captured.err
+    state = load_sync_state("laptop", home=tmp_path)
+    assert state is not None
+    assert state.last_result == "error"
+    assert state.last_error is not None
+    assert secret not in state.last_error
+
+
+def test_status_local_treats_wrong_typed_state_as_no_state(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
+    save_profile_config(ProfileConfig(account_id="abc123def456", profile="laptop", interval_seconds=300))
+    store_token("laptop", "secret-token", home=tmp_path)
+    app_support = tmp_path / "Library" / "Application Support" / "cf-ip-access-sync"
+    (app_support / "laptop.state.json").write_text(
+        json.dumps({"profile": "laptop", "last_result": "ok", "last_success_at": "2026-06-01T12:00:00Z", "families": {"ipv4": EXAMPLE_CURRENT_IP}}),
+        encoding="utf-8",
+    )
+
+    rc = cli.main(["status", "--profile", "laptop", "--local", "--json"])
+
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["health"] == "stale"
+    assert "no recorded" in payload["reason"]
 
 
 def test_sync_records_state_on_success_and_failure_but_not_dry_run(monkeypatch, tmp_path):

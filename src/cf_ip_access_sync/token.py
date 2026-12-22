@@ -16,10 +16,17 @@ def token_path(profile: str, home: Path | None = None) -> Path:
     return app_support_dir(home) / f"{profile}.token"
 
 
-def store_token(profile: str, token: str, *, home: Path | None = None) -> Path:
-    cleaned = token.strip()
+def validate_token(token: str) -> str:
+    cleaned = token.strip(" \t\r\n")
     if not cleaned:
-        raise TokenError("refusing to store an empty token")
+        raise TokenError("refusing to use an empty token")
+    if any(not (0x21 <= ord(ch) <= 0x7E) for ch in cleaned):
+        raise TokenError("token must contain only printable non-whitespace ASCII characters")
+    return cleaned
+
+
+def store_token(profile: str, token: str, *, home: Path | None = None) -> Path:
+    cleaned = validate_token(token)
     return write_private_file(token_path(profile, home), f"{cleaned}\n", dir_mode=0o700)
 
 
@@ -27,38 +34,26 @@ def get_token(profile: str, *, home: Path | None = None) -> str | None:
     path = token_path(profile, home)
     try:
         st = path.stat()
+        if not stat.S_ISREG(st.st_mode):
+            raise TokenError(f"token path is not a regular file: {path}")
+        mode = stat.S_IMODE(st.st_mode)
+        if mode & 0o077:
+            raise TokenError(f"token file {path} has insecure permissions {mode:04o}; run: chmod 600 '{path}'")
+        raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except OSError as exc:
-        raise TokenError(f"failed to stat token file {path}: {exc}") from exc
-
-    if not stat.S_ISREG(st.st_mode):
-        raise TokenError(f"token path is not a regular file: {path}")
-
-    mode = stat.S_IMODE(st.st_mode)
-    if mode & 0o077:
-        raise TokenError(f"token file {path} has insecure permissions {mode:04o}; run: chmod 600 '{path}'")
-
-    try:
-        token = path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError) as exc:
         raise TokenError(f"failed to read token file {path}: {exc}") from exc
-    return token or None
+    if not raw.strip(" \t\r\n"):
+        return None
+    return validate_token(raw)
 
 
 def resolve_token(profile: str, *, home: Path | None = None) -> tuple[str | None, str]:
-    env_token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
-    if env_token:
-        return env_token, "env"
+    env_raw = os.environ.get("CLOUDFLARE_API_TOKEN", "")
+    if env_raw.strip(" \t\r\n"):
+        return validate_token(env_raw), "env"
     token = get_token(profile, home=home)
     if token:
         return token, "file"
     return None, "missing"
-
-
-def delete_token(profile: str, *, home: Path | None = None) -> bool:
-    path = token_path(profile, home)
-    if not path.exists():
-        return False
-    path.unlink()
-    return True

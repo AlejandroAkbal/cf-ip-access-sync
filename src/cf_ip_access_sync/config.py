@@ -11,7 +11,6 @@ from typing import Any
 
 APP_NAME = "cf-ip-access-sync"
 DEFAULT_INTERVAL_SECONDS = 900
-DEFAULT_LOG_LEVEL = "INFO"
 VALID_FAMILIES = {"ipv4", "ipv6"}
 PROFILE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -27,7 +26,6 @@ class ProfileConfig:
     managed_note_marker: str | None = None
     ip_versions: list[str] = field(default_factory=lambda: ["ipv4"])
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
-    log_level: str = DEFAULT_LOG_LEVEL
     cleanup_duplicates: bool = True
 
     def __post_init__(self) -> None:
@@ -55,7 +53,6 @@ class ProfileConfig:
             "managed_note_marker": self.managed_note_marker,
             "ip_versions": list(self.ip_versions),
             "interval_seconds": self.interval_seconds,
-            "log_level": self.log_level,
             "cleanup_duplicates": self.cleanup_duplicates,
         }
 
@@ -70,7 +67,6 @@ class ProfileConfig:
             managed_note_marker=merged.get("managed_note_marker"),
             ip_versions=list(merged.get("ip_versions", ["ipv4"])),
             interval_seconds=int(merged.get("interval_seconds", DEFAULT_INTERVAL_SECONDS)),
-            log_level=str(merged.get("log_level", DEFAULT_LOG_LEVEL)),
             cleanup_duplicates=bool(merged.get("cleanup_duplicates", True)),
         )
 
@@ -119,6 +115,20 @@ def load_config_file(path: Path | None = None) -> dict[str, Any]:
     return data
 
 
+def default_profile_name(path: Path | None = None) -> str:
+    try:
+        data = load_config_file(path)
+    except ConfigError:
+        return "default"
+    profiles = data.get("profiles")
+    if isinstance(profiles, dict) and len(profiles) == 1:
+        only = next(iter(profiles))
+        if isinstance(only, str) and only:
+            return only
+    profile = data.get("profile")
+    return profile if isinstance(profile, str) and profile else "default"
+
+
 def load_profile_config(profile: str = "default", path: Path | None = None) -> ProfileConfig:
     validate_profile(profile)
     data = load_config_file(path)
@@ -157,7 +167,6 @@ def write_private_file(path: Path, content: str, *, dir_mode: int | None = None)
             fh.write(content)
         os.chmod(tmp_path, 0o600)
         tmp_path.replace(path)
-        os.chmod(path, 0o600)
         return path
     except BaseException:
         if tmp_path is not None:
