@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from .cloudflare import CloudflareAPIError, CloudflareClient
 from .config import (
@@ -20,6 +23,15 @@ from .keychain import KeychainError, resolve_token, store_token
 from .launchd import LaunchAgentError, install_launch_agent, plist_path, run_launch_agent_dry_run, uninstall_launch_agent
 from .logging_utils import configure_logging
 from .setup import SetupError, run_setup
+from .state import (
+    default_stale_after_seconds,
+    evaluate_health,
+    format_iso_utc,
+    load_sync_state,
+    record_sync_failure,
+    record_sync_success,
+    state_path,
+)
 from .sync import SyncResult, filter_matching_rules, filter_managed_rules, profile_lock, sync_rules
 
 
@@ -53,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = subparsers.add_parser("status", help="Show local and Cloudflare managed-rule state")
     status.add_argument("--profile", default="default")
+    status.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON status")
+    status.add_argument("--stale-after", type=int, help="Mark status stale after this many seconds since last success")
 
     install = subparsers.add_parser("install-agent", help="Install a per-user LaunchAgent")
     install.add_argument("--profile", default="default")
@@ -90,7 +104,17 @@ def main(argv: list[str] | None = None) -> int:
             return _uninstall_agent(args)
         if args.command == "remove-managed-rule":
             return _remove_managed_rule(args)
-    except (CLIError, ConfigError, CloudflareAPIError, IPDetectionError, KeychainError, OSError, SetupError, LaunchAgentError) as exc:
+    except (CLIError, ConfigError, CloudflareAPIError, IPDetectionError, KeychainError, OSError, SetupError, LaunchAgentError, json.JSONDecodeError) as exc:
+        if args.command == "status" and getattr(args, "as_json", False):
+            error_payload = {
+                "profile": getattr(args, "profile", "default"),
+                "health": "failed",
+                "reason": str(exc),
+                "checked_at": format_iso_utc(),
+                "error": str(exc),
+            }
+            print(json.dumps(error_payload, indent=2, sort_keys=True))
+            return 1
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 2
@@ -139,50 +163,204 @@ def _sync(args: argparse.Namespace) -> int:
     if args.ipv6 and "ipv6" not in config.ip_versions:
         config.ip_versions.append("ipv6")
     with profile_lock(config.profile):
-        token, source = resolve_token(config.account_id, config.profile)
-        if not token:
-            raise CLIError("Cloudflare token missing; run configure --token-stdin or set CLOUDFLARE_API_TOKEN")
-        current_ips = _detect_current_ips(config.ip_versions)
-        client = CloudflareClient(token)
-        results = sync_rules(config, client, current_ips, dry_run=args.dry_run)
+        try:
+            token, source = resolve_token(config.account_id, config.profile)
+            if not token:
+                raise CLIError("Cloudflare token missing; run configure --token-stdin or set CLOUDFLARE_API_TOKEN")
+            current_ips = _detect_current_ips(config.ip_versions)
+            client = CloudflareClient(token)
+            results = sync_rules(config, client, current_ips, dry_run=args.dry_run)
+        except (CLIError, CloudflareAPIError, IPDetectionError, KeychainError, OSError) as exc:
+            if not args.dry_run:
+                try:
+                    record_sync_failure(config.profile, str(exc))
+                except OSError as state_exc:
+                    print(f"warning: failed to write sync state: {state_exc}", file=sys.stderr)
+            raise
+        if not args.dry_run:
+            try:
+                record_sync_success(config.profile, results)
+            except OSError as state_exc:
+                print(f"warning: failed to write sync state: {state_exc}", file=sys.stderr)
     for result in results:
         print(_format_result(result, token_source=source if args.dry_run else None))
     return 0
 
 
 def _status(args: argparse.Namespace) -> int:
-    config = load_profile_config(args.profile)
-    token, source = resolve_token(config.account_id, config.profile)
-    print(f"config_path: {config_path()}")
-    print(f"account_id: {mask_account_id(config.account_id)}")
-    print(f"token_source: {source}")
-    detected: dict[str, str] = {}
+    stale_after = getattr(args, "stale_after", None)
+    if stale_after is not None and stale_after <= 0:
+        raise CLIError("--stale-after must be positive")
+    payload = _collect_status(args.profile, stale_after=stale_after)
+    if getattr(args, "as_json", False):
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    print(f"config_path: {payload['config_path']}")
+    print(f"account_id: {payload['account_id']}")
+    print(f"token_source: {payload['token_source']}")
+    print(f"health: {payload['health']} ({payload['reason']})")
+    print(f"last_success_at: {payload['last_success_at'] or 'never'}")
+    print(f"stale_after_seconds: {payload['stale_after_seconds']}")
+    if payload["last_error"]:
+        print(f"last_error: {payload['last_error']}")
+
+    families = payload["families"]
     for family in ("ipv4", "ipv6"):
-        try:
-            detected[family] = detect_public_ip(family)
-            print(f"current_{family}: {detected[family]}")
-        except IPDetectionError as exc:
-            print(f"current_{family}: unavailable ({exc})")
-    if not token:
+        info = families[family]
+        if info["current_ip"]:
+            print(f"current_{family}: {info['current_ip']}")
+        else:
+            print(f"current_{family}: unavailable ({info['current_ip_error']})")
+
+    if payload["token_source"] == "missing":
         print("managed_rules: skipped (token missing)")
         return 0
-    client = CloudflareClient(token)
-    rules = client.list_access_rules(config.account_id)
+    if payload["cloudflare_error"]:
+        print(f"managed_rules: error ({payload['cloudflare_error']})")
+        return 0
+
     for family in ("ipv4", "ipv6"):
-        managed = filter_managed_rules(rules, config.profile, family)
-        managed_rule_ids = {rule.id for rule in managed}
-        target = "ip6" if family == "ipv6" else "ip"
+        info = families[family]
+        managed = info["managed_rules"]
         if not managed:
             print(f"managed_{family}: none")
         else:
             for rule in managed:
-                matches = rule.mode == "whitelist" and rule.target == target and rule.value == detected.get(family)
-                print(f"managed_{family}: id={rule.id} value={rule.value} matches_current={str(matches).lower()}")
-        for rule in filter_matching_rules(rules, target, detected.get(family, "")):
-            if rule.id not in managed_rule_ids:
-                note = f" notes={_format_detail_value(rule.notes)}" if rule.notes else ""
-                print(f"unmanaged_{family}_allow_for_current_ip: id={rule.id} value={rule.value}{note}")
+                matches = str(rule["matches_current"]).lower()
+                print(f"managed_{family}: id={rule['id']} value={rule['value']} matches_current={matches}")
+        for rule in info["unmanaged_matching_rules"]:
+            note = f" notes={_format_detail_value(rule['notes'])}" if rule["notes"] else ""
+            print(f"unmanaged_{family}_allow_for_current_ip: id={rule['id']} value={rule['value']}{note}")
     return 0
+
+
+def _collect_status(
+    profile: str,
+    *,
+    stale_after: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    checked_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    config = load_profile_config(profile)
+    state = load_sync_state(config.profile)
+    effective_stale_after = stale_after if stale_after is not None else default_stale_after_seconds(config.interval_seconds)
+
+    cloudflare_error: str | None = None
+    try:
+        token, source = resolve_token(config.account_id, config.profile)
+    except KeychainError as exc:
+        token, source = None, "error"
+        cloudflare_error = str(exc)
+
+    detected: dict[str, str | None] = {}
+    detect_errors: dict[str, str | None] = {}
+    for family in ("ipv4", "ipv6"):
+        try:
+            detected[family] = detect_public_ip(family)
+            detect_errors[family] = None
+        except IPDetectionError as exc:
+            detected[family] = None
+            detect_errors[family] = str(exc)
+
+    rules = None
+    if token:
+        client = CloudflareClient(token)
+        try:
+            rules = client.list_access_rules(config.account_id)
+        except CloudflareAPIError as exc:
+            cloudflare_error = str(exc)
+
+    families_status: dict[str, dict[str, Any]] = {}
+    for family in ("ipv4", "ipv6"):
+        target = "ip6" if family == "ipv6" else "ip"
+        current_ip = detected[family]
+        managed_items: list[dict[str, Any]] = []
+        unmanaged_items: list[dict[str, Any]] = []
+        cloudflare_ip: str | None = None
+        covered = False
+        if rules is not None:
+            managed = filter_managed_rules(rules, config.profile, family)
+            managed_rule_ids = {rule.id for rule in managed}
+            for rule in managed:
+                matches = rule.mode == "whitelist" and rule.target == target and current_ip is not None and rule.value == current_ip
+                managed_items.append(
+                    {
+                        "id": rule.id,
+                        "value": rule.value,
+                        "matches_current": matches,
+                        "modified_on": rule.modified_on,
+                    }
+                )
+                if matches:
+                    covered = True
+                    cloudflare_ip = rule.value
+            if current_ip is not None:
+                for rule in filter_matching_rules(rules, target, current_ip):
+                    if rule.id not in managed_rule_ids:
+                        unmanaged_items.append(
+                            {
+                                "id": rule.id,
+                                "value": rule.value,
+                                "notes": rule.notes,
+                            }
+                        )
+                        covered = True
+                        if cloudflare_ip is None:
+                            cloudflare_ip = rule.value
+            if cloudflare_ip is None and managed:
+                cloudflare_ip = managed[0].value
+        families_status[family] = {
+            "configured": family in config.ip_versions,
+            "current_ip": current_ip,
+            "current_ip_error": detect_errors[family],
+            "cloudflare_ip": cloudflare_ip,
+            "managed_rules": managed_items,
+            "unmanaged_matching_rules": unmanaged_items,
+            "covered": covered,
+        }
+
+    health, reason, age_seconds = evaluate_health(
+        state=state,
+        configured_families=config.ip_versions,
+        families_status=families_status,
+        token_source=source,
+        cloudflare_error=cloudflare_error,
+        stale_after_seconds=effective_stale_after,
+        now=checked_now,
+    )
+
+    primary_family = next(
+        (
+            family
+            for family in config.ip_versions
+            if not families_status[family]["current_ip"] or not families_status[family]["covered"]
+        ),
+        config.ip_versions[0],
+    )
+    primary = families_status[primary_family]
+    return {
+        "profile": config.profile,
+        "health": health,
+        "reason": reason,
+        "checked_at": format_iso_utc(checked_now),
+        "config_path": str(config_path()),
+        "state_path": str(state_path(config.profile)),
+        "account_id": mask_account_id(config.account_id),
+        "token_source": source,
+        "interval_seconds": config.interval_seconds,
+        "stale_after_seconds": effective_stale_after,
+        "last_attempt_at": state.last_attempt_at if state else None,
+        "last_success_at": state.last_success_at if state else None,
+        "last_result": state.last_result if state else None,
+        "last_error": state.last_error if state else None,
+        "age_seconds": age_seconds,
+        "current_ip": primary["current_ip"],
+        "cloudflare_ip": primary["cloudflare_ip"],
+        "ip_matches": bool(primary["covered"]),
+        "cloudflare_error": cloudflare_error,
+        "families": families_status,
+    }
 
 
 def _install_agent(args: argparse.Namespace) -> int:

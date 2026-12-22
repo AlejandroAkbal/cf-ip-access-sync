@@ -108,8 +108,14 @@ def load_config_file(path: Path | None = None) -> dict[str, Any]:
     selected = path or config_path()
     if not selected.exists():
         raise ConfigError(f"config file not found: {selected}")
-    with selected.open("r", encoding="utf-8") as fh:
-        return json.load(fh)
+    try:
+        with selected.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"invalid config file {selected}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"invalid config file {selected}: expected JSON object")
+    return data
 
 
 def load_profile_config(profile: str = "default", path: Path | None = None) -> ProfileConfig:
@@ -117,12 +123,19 @@ def load_profile_config(profile: str = "default", path: Path | None = None) -> P
     data = load_config_file(path)
     if "profiles" in data:
         profiles = data.get("profiles") or {}
-        if profile not in profiles:
+        if not isinstance(profiles, dict) or profile not in profiles:
             raise ConfigError(f"profile not configured: {profile}")
-        return ProfileConfig.from_dict(profiles[profile], profile=profile)
-    if data.get("profile", "default") != profile:
-        raise ConfigError(f"profile not configured: {profile}")
-    return ProfileConfig.from_dict(data, profile=profile)
+        entry = profiles[profile]
+        if not isinstance(entry, dict):
+            raise ConfigError(f"invalid profile config: {profile}")
+    else:
+        if data.get("profile", "default") != profile:
+            raise ConfigError(f"profile not configured: {profile}")
+        entry = data
+    try:
+        return ProfileConfig.from_dict(entry, profile=profile)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid profile config {profile}: {exc}") from exc
 
 
 def save_profile_config(config: ProfileConfig, path: Path | None = None) -> Path:
