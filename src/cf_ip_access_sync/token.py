@@ -38,7 +38,7 @@ def get_token(profile: str, *, home: Path | None = None) -> str | None:
             raise TokenError(f"token path is not a regular file: {path}")
         mode = stat.S_IMODE(st.st_mode)
         if mode & 0o077:
-            raise TokenError(f"token file {path} has insecure permissions {mode:04o}; run: chmod 600 '{path}'")
+            raise TokenError(f"insecure permissions {mode:04o} on token file; chmod 600 '{path}'")
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None

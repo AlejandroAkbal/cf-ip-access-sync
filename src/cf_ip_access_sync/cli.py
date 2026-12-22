@@ -79,8 +79,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure.add_argument("--account-id", help="Cloudflare Account ID (omit with --token-stdin to update token only)")
     configure.add_argument("--profile", default="default")
     configure.add_argument("--token-stdin", action="store_true")
-    configure.add_argument("--interval", type=int, default=DEFAULT_INTERVAL_SECONDS)
-    configure.add_argument("--ipv6", action="store_true", help="Enable IPv6 syncing in the saved profile")
+    configure.add_argument("--interval", type=int, help="Sync interval in seconds (needs --account-id)")
+    configure.add_argument("--ipv6", action="store_true", help="Enable IPv6 syncing in the saved profile (needs --account-id)")
 
     sync = subparsers.add_parser("sync", help="Perform one idempotent sync")
     sync.add_argument("--profile", default="default")
@@ -168,6 +168,8 @@ def _setup(args: argparse.Namespace) -> int:
 
 
 def _configure(args: argparse.Namespace) -> int:
+    if not args.account_id and (args.interval is not None or args.ipv6):
+        raise CLIError("--account-id is required with --interval or --ipv6")
     token: str | None = None
     if args.token_stdin:
         token = validate_token(sys.stdin.read())
@@ -177,7 +179,7 @@ def _configure(args: argparse.Namespace) -> int:
             account_id=args.account_id,
             profile=args.profile,
             ip_versions=ip_versions,
-            interval_seconds=args.interval,
+            interval_seconds=DEFAULT_INTERVAL_SECONDS if args.interval is None else args.interval,
         )
         path = save_profile_config(config)
     elif args.token_stdin:

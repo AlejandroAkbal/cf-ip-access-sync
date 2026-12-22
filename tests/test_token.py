@@ -101,3 +101,14 @@ def test_get_and_resolve_token_reject_malformed_values_without_leaking(monkeypat
     with pytest.raises(TokenError) as env_exc:
         resolve_token("work", home=tmp_path)
     assert "secret-env" not in str(env_exc.value)
+
+
+def test_insecure_permissions_error_leads_with_cause_and_fix(tmp_path):
+    path = store_token("work", "example-token", home=tmp_path)
+    os.chmod(path, 0o644)
+
+    with pytest.raises(TokenError) as excinfo:
+        get_token("work", home=tmp_path)
+
+    # The menu bar cuts this line at 60 characters, including "Reason: ".
+    assert str(excinfo.value)[:52].startswith("insecure permissions 0644 on token file; chmod 600")

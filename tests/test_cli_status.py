@@ -6,6 +6,8 @@ import io
 import json
 import os
 
+import pytest
+
 from cf_ip_access_sync import cli
 from cf_ip_access_sync.cloudflare import AccessRule, CloudflareAPIError
 from cf_ip_access_sync.config import ProfileConfig, load_profile_config, save_profile_config
@@ -511,3 +513,11 @@ def _raise_ipv6_unavailable():
     from cf_ip_access_sync.ip_detect import IPDetectionError
 
     raise IPDetectionError("no ipv6")
+
+
+@pytest.mark.parametrize("extra", [["--interval", "600"], ["--ipv6"]])
+def test_configure_token_only_rejects_flags_it_would_ignore(extra, capsys):
+    rc = cli.main(["configure", "--profile", "laptop", "--token-stdin", *extra])
+
+    assert rc == 1
+    assert "--account-id is required" in capsys.readouterr().err

@@ -4,8 +4,8 @@ import io
 
 import pytest
 
-from cf_ip_access_sync.cli import build_parser
-from cf_ip_access_sync.config import DEFAULT_INTERVAL_SECONDS
+from cf_ip_access_sync.cli import build_parser, main
+from cf_ip_access_sync.config import DEFAULT_INTERVAL_SECONDS, load_profile_config
 from cf_ip_access_sync.setup import (
     DEFAULT_SETUP_INTERVAL_SECONDS,
     DEFAULT_SETUP_PROFILE,
@@ -229,7 +229,8 @@ def test_project_default_interval_is_fifteen_minutes():
     assert DEFAULT_INTERVAL_SECONDS == 900
 
 
-def test_configure_parser_default_interval_is_fifteen_minutes():
-    args = build_parser().parse_args(["configure", "--account-id", "abc123def456"])
+def test_configure_saves_fifteen_minute_default_interval(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
 
-    assert args.interval == 900
+    assert main(["configure", "--account-id", "abc123def456", "--profile", "work"]) == 0
+    assert load_profile_config("work").interval_seconds == 900
