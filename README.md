@@ -172,7 +172,7 @@ Point SwiftBar at `~/.config/swiftbar` on first launch. The plugin refreshes eve
 - Red (`CF STALE`): last successful sync is missing or older than the staleness threshold.
 - Red (`CF FAIL`): IP mismatch, Cloudflare/Keychain error, or the CLI binary failed to start.
 
-After the Mac sleeps longer than the staleness limit, the menu bar briefly shows `CF STALE` until the next sync finishes after wake (or you click **Sync Now**).
+After the Mac sleeps longer than the staleness limit, the menu bar can show `CF STALE` for up to one sync interval after wake. It shows `CF FAIL` if the first sync runs before the network is back. The next successful sync clears both, or click **Sync Now**.
 
 Optional environment overrides for the plugin:
 

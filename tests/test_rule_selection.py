@@ -199,3 +199,13 @@ def test_dry_run_makes_no_create_update_or_delete_calls():
     assert client.updated == []
     assert client.deleted == []
     assert [result.action for result in results] == ["dry_run", "dry_run"]
+
+
+def test_access_rule_value_normalizes_padded_ipv6():
+    rule = AccessRule(
+        id="v6",
+        mode="whitelist",
+        configuration={"target": "ip6", "value": "2001:0db8:0000:0000:0000:0000:0000:0010"},
+    )
+
+    assert rule.value == "2001:db8::10"

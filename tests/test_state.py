@@ -197,3 +197,11 @@ def test_evaluate_health_failed_on_ip_mismatch_or_error_conditions():
     )
     assert health == "failed"
     assert reason == "network timeout"
+
+
+def test_load_sync_state_returns_none_for_non_utf8_file(tmp_path):
+    path = state_path("laptop", tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff\xfe{")
+
+    assert load_sync_state("laptop", tmp_path) is None

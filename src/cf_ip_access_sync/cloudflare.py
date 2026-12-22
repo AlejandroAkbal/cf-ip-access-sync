@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import ipaddress
 import json
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -43,7 +44,14 @@ class AccessRule:
 
     @property
     def value(self) -> str:
-        return str(self.configuration.get("value", ""))
+        value = str(self.configuration.get("value", ""))
+        if self.target == "ip6":
+            # Cloudflare can return IPv6 zero-padded; compare in the short form.
+            try:
+                return str(ipaddress.ip_address(value))
+            except ValueError:
+                return value
+        return value
 
 
 def build_access_rule_payload(target: str, value: str, mode: str, notes: str) -> dict[str, Any]:
