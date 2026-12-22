@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
             return _uninstall_agent(args)
         if args.command == "remove-managed-rule":
             return _remove_managed_rule(args)
-    except (CLIError, ConfigError, CloudflareAPIError, IPDetectionError, KeychainError, OSError, SetupError, LaunchAgentError) as exc:
+    except (CLIError, ConfigError, CloudflareAPIError, IPDetectionError, KeychainError, OSError, SetupError, LaunchAgentError, json.JSONDecodeError) as exc:
         if args.command == "status" and getattr(args, "as_json", False):
             error_payload = {
                 "profile": getattr(args, "profile", "default"),
@@ -172,10 +172,16 @@ def _sync(args: argparse.Namespace) -> int:
             results = sync_rules(config, client, current_ips, dry_run=args.dry_run)
         except (CLIError, CloudflareAPIError, IPDetectionError, KeychainError, OSError) as exc:
             if not args.dry_run:
-                record_sync_failure(config.profile, str(exc))
+                try:
+                    record_sync_failure(config.profile, str(exc))
+                except OSError as state_exc:
+                    print(f"warning: failed to write sync state: {state_exc}", file=sys.stderr)
             raise
         if not args.dry_run:
-            record_sync_success(config.profile, results)
+            try:
+                record_sync_success(config.profile, results)
+            except OSError as state_exc:
+                print(f"warning: failed to write sync state: {state_exc}", file=sys.stderr)
     for result in results:
         print(_format_result(result, token_source=source if args.dry_run else None))
     return 0
@@ -289,8 +295,6 @@ def _collect_status(
                 if matches:
                     covered = True
                     cloudflare_ip = rule.value
-            if cloudflare_ip is None and managed:
-                cloudflare_ip = managed[0].value
             if current_ip is not None:
                 for rule in filter_matching_rules(rules, target, current_ip):
                     if rule.id not in managed_rule_ids:
@@ -304,6 +308,8 @@ def _collect_status(
                         covered = True
                         if cloudflare_ip is None:
                             cloudflare_ip = rule.value
+            if cloudflare_ip is None and managed:
+                cloudflare_ip = managed[0].value
         families_status[family] = {
             "configured": family in config.ip_versions,
             "current_ip": current_ip,
@@ -324,7 +330,14 @@ def _collect_status(
         now=checked_now,
     )
 
-    primary_family = config.ip_versions[0]
+    primary_family = next(
+        (
+            family
+            for family in config.ip_versions
+            if not families_status[family]["current_ip"] or not families_status[family]["covered"]
+        ),
+        config.ip_versions[0],
+    )
     primary = families_status[primary_family]
     return {
         "profile": config.profile,

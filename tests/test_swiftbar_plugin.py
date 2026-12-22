@@ -160,3 +160,65 @@ def test_swiftbar_plugin_renders_failed_state_with_ip_mismatch(tmp_path):
     assert lines[0] == "CF FAIL | sfimage=xmark.shield.fill sfcolor=red color=red"
     assert f"Cloudflare IP: {EXAMPLE_OLD_IP} (mismatch)" in lines
     assert "Last Error: Cloudflare HTTP 401 | color=red" in lines
+
+
+def test_swiftbar_plugin_dual_stack_ipv6_failure_shows_mismatch_not_matches(monkeypatch, tmp_path):
+    from cf_ip_access_sync import cli
+    from cf_ip_access_sync.cloudflare import AccessRule
+    from cf_ip_access_sync.config import ProfileConfig
+    from cf_ip_access_sync.state import SyncState
+
+    recent = (datetime.now(timezone.utc) - timedelta(seconds=30)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    current_v6 = "2001:db8::10"
+    stale_v6 = "2001:db8::99"
+
+    class DualStackClient:
+        def __init__(self, _token):
+            pass
+
+        def list_access_rules(self, account_id, notes=None, page=1, per_page=50):
+            return [
+                AccessRule(
+                    id="v4-ok",
+                    mode="whitelist",
+                    configuration={"target": "ip", "value": EXAMPLE_IP},
+                    notes="cf-ip-access-sync profile=work managed=true family=ipv4",
+                ),
+                AccessRule(
+                    id="v6-stale",
+                    mode="whitelist",
+                    configuration={"target": "ip6", "value": stale_v6},
+                    notes="cf-ip-access-sync profile=work managed=true family=ipv6",
+                ),
+            ]
+
+    monkeypatch.setattr(
+        cli,
+        "load_profile_config",
+        lambda profile: ProfileConfig(
+            account_id="abc123def456",
+            profile=profile,
+            ip_versions=["ipv4", "ipv6"],
+            interval_seconds=300,
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "load_sync_state",
+        lambda profile: SyncState(profile=profile, last_attempt_at=recent, last_success_at=recent, last_result="ok"),
+    )
+    monkeypatch.setattr(cli, "resolve_token", lambda account_id, profile: ("secret-token", "keychain"))
+    monkeypatch.setattr(cli, "detect_public_ip", lambda family: EXAMPLE_IP if family == "ipv4" else current_v6)
+    monkeypatch.setattr(cli, "CloudflareClient", DualStackClient)
+
+    payload = cli._collect_status("work")
+    fake_bin = _write_fake_bin(tmp_path, f"#!/usr/bin/env bash\ncat <<'JSON'\n{json.dumps(payload)}\nJSON\n")
+
+    result = _run_plugin(tmp_path, fake_bin=fake_bin)
+
+    assert result.returncode == 0
+    lines = result.stdout.splitlines()
+    assert lines[0] == "CF FAIL | sfimage=xmark.shield.fill sfcolor=red color=red"
+    assert f"Current IP: {current_v6}" in lines
+    assert f"Cloudflare IP: {stale_v6} (mismatch)" in lines
+    assert not any("(matches)" in line for line in lines)

@@ -40,6 +40,7 @@ It will not delete manually created rules or rules that merely contain `cf-ip-ac
 Install with [`uv`](https://docs.astral.sh/uv/) using a uv-managed Python so Homebrew Python upgrades or removals cannot break the LaunchAgent's interpreter:
 
 ```bash
+brew install uv
 uv python install 3.12
 uv tool install --python-preference only-managed --python 3.12 \
   "git+https://github.com/AlejandroAkbal/cf-ip-access-sync.git"
@@ -155,12 +156,13 @@ cf-ip-access-sync status --profile work --json
 
 ## Menu Bar Status (SwiftBar)
 
-To keep sync health visible in the macOS menu bar independently of the LaunchAgent, use [SwiftBar](https://github.com/swiftbar/SwiftBar) with the bundled plugin in `integrations/swiftbar/cf-ip-access-sync.1m.sh`:
+To keep sync health visible in the macOS menu bar independently of the LaunchAgent, use [SwiftBar](https://github.com/swiftbar/SwiftBar) with the bundled plugin (`integrations/swiftbar/cf-ip-access-sync.1m.sh`):
 
 ```bash
 brew install --cask swiftbar
 mkdir -p ~/.config/swiftbar
-cp integrations/swiftbar/cf-ip-access-sync.1m.sh ~/.config/swiftbar/
+curl -fsSL https://raw.githubusercontent.com/AlejandroAkbal/cf-ip-access-sync/main/integrations/swiftbar/cf-ip-access-sync.1m.sh \
+  -o ~/.config/swiftbar/cf-ip-access-sync.1m.sh
 chmod +x ~/.config/swiftbar/cf-ip-access-sync.1m.sh
 ```
 
@@ -169,6 +171,8 @@ Point SwiftBar at `~/.config/swiftbar` on first launch. The plugin refreshes eve
 - Green (`CF OK`): IP matches Cloudflare and last success is fresh.
 - Red (`CF STALE`): last successful sync is missing or older than the staleness threshold.
 - Red (`CF FAIL`): IP mismatch, Cloudflare/Keychain error, or the CLI binary failed to start.
+
+After the Mac sleeps longer than the staleness limit, the menu bar briefly shows `CF STALE` until the next sync finishes after wake (or you click **Sync Now**).
 
 Optional environment overrides for the plugin:
 
