@@ -6,7 +6,7 @@ import sys
 from typing import Callable, TextIO
 
 from .config import DEFAULT_INTERVAL_SECONDS, ProfileConfig, save_profile_config
-from .keychain import store_token
+from .token import store_token
 
 
 DEFAULT_SETUP_PROFILE = "work"
@@ -141,7 +141,7 @@ def run_setup(
     secret_func: SecretFunc = getpass.getpass,
     output: TextIO = sys.stdout,
     save_config_func: Callable[[ProfileConfig], object] = save_profile_config,
-    store_token_func: Callable[[str, str, str], None] = store_token,
+    store_token_func: Callable[[str, str], object] = store_token,
 ) -> int:
     ensure_interactive(stdin)
     answers = collect_setup_answers(
@@ -156,9 +156,9 @@ def run_setup(
     )
     config = build_profile_config(answers)
 
-    store_token_func(config.account_id, config.profile, answers.token)
+    store_token_func(config.profile, answers.token)
     config_path = save_config_func(config)
-    print(f"Configured profile={config.profile} config={config_path} token_source=keychain", file=output)
+    print(f"Configured profile={config.profile} config={config_path} token_source=file", file=output)
 
     print("", file=output)
     print("Checking current status...", file=output)

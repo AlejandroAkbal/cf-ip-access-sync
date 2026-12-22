@@ -86,7 +86,7 @@ def test_evaluate_health_ok_when_fresh_and_covered():
         state=state,
         configured_families=["ipv4"],
         families_status=families,
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -107,7 +107,7 @@ def test_evaluate_health_stale_when_last_success_exceeds_threshold():
         state=state,
         configured_families=["ipv4"],
         families_status=families,
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -126,7 +126,7 @@ def test_evaluate_health_stale_when_no_state_recorded_yet():
         state=None,
         configured_families=["ipv4"],
         families_status=families,
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -150,7 +150,7 @@ def test_evaluate_health_failed_on_ip_mismatch_or_error_conditions():
         state=fresh,
         configured_families=["ipv4"],
         families_status={"ipv4": {"current_ip": EXAMPLE_IP, "covered": False}},
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -172,7 +172,7 @@ def test_evaluate_health_failed_on_ip_mismatch_or_error_conditions():
         state=fresh,
         configured_families=["ipv4"],
         families_status={"ipv4": {"current_ip": EXAMPLE_IP, "covered": True}},
-        token_source="keychain",
+        token_source="file",
         cloudflare_error="Cloudflare HTTP 401",
         stale_after_seconds=660,
         now=now,
@@ -190,7 +190,7 @@ def test_evaluate_health_failed_on_ip_mismatch_or_error_conditions():
         state=failed_state,
         configured_families=["ipv4"],
         families_status={"ipv4": {"current_ip": EXAMPLE_IP, "covered": True}},
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -205,3 +205,28 @@ def test_load_sync_state_returns_none_for_non_utf8_file(tmp_path):
     path.write_bytes(b"\xff\xfe{")
 
     assert load_sync_state("laptop", tmp_path) is None
+
+
+def test_evaluate_health_local_mode_skips_live_ip_coverage_checks():
+    now = datetime(2026, 6, 1, 12, 5, 0, tzinfo=timezone.utc)
+    state = SyncState(
+        profile="work",
+        last_attempt_at="2026-06-01T12:02:00Z",
+        last_success_at="2026-06-01T12:02:00Z",
+        last_result="ok",
+    )
+
+    health, reason, age = evaluate_health(
+        state=state,
+        configured_families=["ipv4"],
+        families_status={"ipv4": {"current_ip": None, "covered": None}},
+        token_source="file",
+        cloudflare_error=None,
+        stale_after_seconds=660,
+        live=False,
+        now=now,
+    )
+
+    assert health == "ok"
+    assert reason == "synced and fresh"
+    assert age == 180

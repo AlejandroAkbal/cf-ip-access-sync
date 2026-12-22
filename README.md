@@ -2,7 +2,7 @@
 
 Keep your current Mac public IP allowed in Cloudflare with one account-level IP Access Rule.
 
-`cf-ip-access-sync` is a small macOS CLI for laptops with changing public IPs. It detects your current public IP, stores your Cloudflare API token in macOS Keychain, and creates or updates a Cloudflare account-level IP Access Rule using:
+`cf-ip-access-sync` is a small macOS CLI for laptops with changing public IPs. It detects your current public IP, stores your Cloudflare API token in a `0600` per-profile token file (so background LaunchAgents never trigger macOS Keychain password prompts), and creates or updates a Cloudflare account-level IP Access Rule using:
 
 ```text
 mode = whitelist
@@ -16,7 +16,7 @@ It intentionally does not use Zero Trust Access, DNS DDNS, or WAF IP Lists.
 
 - Account-wide Cloudflare Allow rule for your current laptop IP.
 - Safe IP changes by recreating the managed rule when your public IP changes.
-- Token storage in macOS Keychain, not in config files.
+- Zero-prompt token storage in a `0600` file (`~/Library/Application Support/cf-ip-access-sync/<profile>.token`) or `CLOUDFLARE_API_TOKEN` env var, never in `config.json`.
 - A per-user LaunchAgent for automatic background sync while logged in.
 - Dry-run and status commands before touching Cloudflare.
 - Duplicate cleanup that only touches rules with this tool's exact managed marker.
@@ -90,7 +90,7 @@ Run:
 cf-ip-access-sync setup
 ```
 
-Setup prompts for the Account ID and token, stores the token in macOS Keychain, saves local config, shows current status, runs a dry run, and then asks before installing automatic background sync.
+Setup prompts for the Account ID and token, stores the token in a `0600` file, saves local config, shows current status, runs a dry run, and then asks before installing automatic background sync.
 
 Useful defaults:
 
@@ -149,10 +149,10 @@ Check current state (human-readable or machine-readable JSON):
 
 ```bash
 cf-ip-access-sync status --profile work
-cf-ip-access-sync status --profile work --json
+cf-ip-access-sync status --profile work --local --json
 ```
 
-`status` computes an overall `health` (`ok`, `stale`, or `failed`) from the current public IP, Cloudflare's managed rule, and the local sync state file. If the last successful sync timestamp is older than `2 * interval_seconds + 60` seconds (or `--stale-after <seconds>`), health becomes `stale` even if the IP has not changed.
+`status` computes an overall `health` (`ok`, `stale`, or `failed`) from the current public IP, Cloudflare's managed rule, and the local sync state file. Pass `--local` for a fast offline check (config, `0600` token file, and sync state freshness) without network calls. If the last successful sync timestamp is older than `2 * interval_seconds + 60` seconds (or `--stale-after <seconds>`), health becomes `stale` even if the IP has not changed.
 
 ## Menu Bar Status (SwiftBar)
 
@@ -166,13 +166,15 @@ curl -fsSL https://raw.githubusercontent.com/AlejandroAkbal/cf-ip-access-sync/ma
 chmod +x ~/.config/swiftbar/cf-ip-access-sync.1m.sh
 ```
 
-Point SwiftBar at `~/.config/swiftbar` on first launch. The plugin refreshes every minute on macOS's system Python (`/usr/bin/python3`), calls `cf-ip-access-sync status --json`, and independently checks the local `<profile>.state.json` timestamp:
+Point SwiftBar at `~/.config/swiftbar` on first launch. The plugin refreshes every minute on macOS's system Python (`/usr/bin/python3`), calls `cf-ip-access-sync status --local --json` (no network or Keychain calls every minute), and independently checks the local `<profile>.state.json` timestamp:
 
-- Green (`CF OK`): IP matches Cloudflare and last success is fresh.
-- Red (`CF STALE`): last successful sync is missing or older than the staleness threshold.
-- Red (`CF FAIL`): IP mismatch, Cloudflare/Keychain error, or the CLI binary failed to start.
+- Monochrome shield (`checkmark.shield`): healthy and fresh — icon-only, adapts to Light/Dark mode.
+- Orange shield (`exclamationmark.shield.fill`): last successful sync is missing or older than the staleness threshold.
+- Red shield (`xmark.shield.fill`): last sync failed, token file is missing or has insecure permissions, config is corrupt, or the CLI binary failed to start.
 
-After the Mac sleeps longer than the staleness limit, the menu bar can show `CF STALE` for up to one sync interval after wake. It shows `CF FAIL` if the first sync runs before the network is back. The next successful sync clears both, or click **Sync Now**.
+Use **Sync Now** in the dropdown to run an immediate sync, or **Check Live Status** to verify live against Cloudflare in Terminal.
+
+After the Mac sleeps longer than the staleness limit, the menu bar can show the orange stale icon for up to one sync interval after wake. It shows the red icon if the first sync runs before the network is back. The next successful sync clears both, or click **Sync Now**.
 
 Optional environment overrides for the plugin:
 
@@ -198,7 +200,7 @@ Test the installed LaunchAgent command without changing Cloudflare:
 cf-ip-access-sync test-agent --profile work
 ```
 
-This reads the installed plist, runs its exact `ProgramArguments` with `--dry-run`, and uses a sparse launchd-like environment instead of your interactive shell environment. It is the best local check that automatic sync can find the executable, config, Keychain token, and network access.
+This reads the installed plist, runs its exact `ProgramArguments` with `--dry-run`, and uses a sparse launchd-like environment instead of your interactive shell environment. It is the best local check that automatic sync can find the executable, config, token file, and network access.
 
 Enable IPv6 for one run:
 
@@ -238,7 +240,7 @@ cf-ip-access-sync profile=work managed=true family=ipv6
 
 1. Acquires a per-profile lock file so two syncs do not race.
 2. Reads non-secret config from Application Support.
-3. Reads the token from `CLOUDFLARE_API_TOKEN` or macOS Keychain.
+3. Reads the token from `CLOUDFLARE_API_TOKEN` or `~/Library/Application Support/cf-ip-access-sync/<profile>.token` (`0600`).
 4. Detects the current public IP with multiple public IP resolvers.
 5. Lists account-level Cloudflare IP Access Rules.
 6. Filters locally by the exact managed note marker.
@@ -289,12 +291,13 @@ Logs:
 ~/Library/Logs/cf-ip-access-sync/<profile>.err.log
 ```
 
-Keychain:
+Token file (`0600`, inside a `0700` directory; never stored in `config.json`):
 
 ```text
-service: cf-ip-access-sync:<profile>
-account: <cloudflare_account_id>
+~/Library/Application Support/cf-ip-access-sync/<profile>.token
 ```
+
+Why a `0600` file instead of macOS Keychain? Background LaunchAgents running via ad-hoc-signed Python builds (such as `uv`-managed standalone Python) fail macOS Keychain ACL checks across interpreter changes and locked login keychains, popping up modal password prompts while you are away. A user-only `0600` token file on a FileVault-encrypted Mac matches `~/.ssh` and `~/.aws/credentials` and never prompts.
 
 ## Troubleshooting
 
@@ -375,18 +378,31 @@ cf-ip-access-sync uninstall-agent --profile work
 cf-ip-access-sync install-agent --profile work --interval 900
 ```
 
-### Keychain Token Missing
+### Token Missing or Migrating from Keychain
 
-Store it again:
+Store (or update) the token for an existing profile without changing its interval or other settings:
 
 ```bash
 printf '%s' '<cloudflare_api_token>' | cf-ip-access-sync configure \
   --profile work \
-  --account-id '<cloudflare_account_id>' \
   --token-stdin
 ```
 
-For a one-off command, override Keychain with an environment variable:
+To migrate an older install from macOS Keychain to the `0600` token file and remove the old Keychain entry:
+
+```bash
+security find-generic-password -s "cf-ip-access-sync:work" -w \
+  | cf-ip-access-sync configure --profile work --token-stdin
+security delete-generic-password -s "cf-ip-access-sync:work"
+```
+
+If the token file permissions are too open, fix them with:
+
+```bash
+chmod 600 ~/Library/Application\ Support/cf-ip-access-sync/<profile>.token
+```
+
+For a one-off command, override the token file with an environment variable:
 
 ```bash
 CLOUDFLARE_API_TOKEN='<cloudflare_api_token>' cf-ip-access-sync status --profile work

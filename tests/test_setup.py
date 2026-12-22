@@ -109,8 +109,8 @@ def test_run_setup_skips_agent_install_when_dry_run_fails():
         calls.append(("save_config", config.profile, config.interval_seconds, tuple(config.ip_versions)))
         return "/tmp/config.json"
 
-    def store_token(account_id, profile, token):
-        calls.append(("store_token", account_id, profile, token))
+    def store_token(profile, token):
+        calls.append(("store_token", profile, token))
 
     def status(profile):
         calls.append(("status", profile))
@@ -144,11 +144,12 @@ def test_run_setup_skips_agent_install_when_dry_run_fails():
     assert result == 1
     assert ("install_agent", "work", 900) not in calls
     assert calls == [
-        ("store_token", "abc123def456", "work", "secret-token"),
+        ("store_token", "work", "secret-token"),
         ("save_config", "work", 900, ("ipv4",)),
         ("status", "work"),
         ("dry_run", "work"),
     ]
+    assert "token_source=file" in output.getvalue()
     assert "dry run failed" in output.getvalue()
 
 
@@ -165,7 +166,7 @@ def test_run_setup_asks_to_install_agent_after_successful_dry_run():
         events.append(("save_config", config.profile))
         return "/tmp/config.json"
 
-    def store_token(account_id, profile, token):
+    def store_token(profile, token):
         events.append(("store_token", profile))
 
     def status(profile):

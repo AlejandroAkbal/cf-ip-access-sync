@@ -1,133 +1,51 @@
 #!/usr/bin/env bash
 # <xbar.title>Cloudflare IP Access Sync</xbar.title>
-# <xbar.version>v1.0</xbar.version>
-# <xbar.desc>Shows cf-ip-access-sync health, current IP, Cloudflare rule IP, and last sync time.</xbar.desc>
+# <xbar.version>v2.0</xbar.version>
+# <xbar.desc>Shows cf-ip-access-sync health from local state without network or Keychain calls.</xbar.desc>
 # <swiftbar.hideAbout>true</swiftbar.hideAbout>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
-# <swiftbar.hideLastUpdated>false</swiftbar.hideLastUpdated>
+# <swiftbar.hideLastUpdated>true</swiftbar.hideLastUpdated>
 # <swiftbar.hideDisablePlugin>true</swiftbar.hideDisablePlugin>
 # <swiftbar.hideSwiftBar>false</swiftbar.hideSwiftBar>
 
 set -u
-
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
-if [[ -x /usr/bin/python3 ]]; then
-  SYS_PYTHON="/usr/bin/python3"
-else
-  SYS_PYTHON="$(command -v python3 || true)"
-fi
-
+SYS_PYTHON="/usr/bin/python3"
+[[ -x "$SYS_PYTHON" ]] || SYS_PYTHON="$(command -v python3 || true)"
 if [[ -z "$SYS_PYTHON" ]]; then
-  echo "CF FAIL | sfimage=xmark.shield.fill sfcolor=red color=red"
-  echo "---"
-  echo "Status: FAILED (python3 not found) | color=red"
+  printf '| sfimage=xmark.shield.fill sfcolor=red\n---\nCloudflare IP Sync — Failed | sfimage=xmark.octagon.fill sfcolor=red color=red\nReason: python3 not found\n'
   exit 0
 fi
 
-APP_SUPPORT="$HOME/Library/Application Support/cf-ip-access-sync"
-LOGS_DIR="$HOME/Library/Logs/cf-ip-access-sync"
-
-resolve_profile() {
-  if [[ -n "${CF_IP_SYNC_PROFILE:-}" ]]; then
-    printf '%s' "$CF_IP_SYNC_PROFILE"
-    return
-  fi
-  "$SYS_PYTHON" - "$APP_SUPPORT/config.json" <<'PY'
-import json, sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-profile = "default"
-try:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    profiles = data.get("profiles")
-    if isinstance(profiles, dict) and len(profiles) == 1:
-        profile = next(iter(profiles.keys()))
-    elif isinstance(data.get("profile"), str) and data["profile"]:
-        profile = data["profile"]
-except Exception:
-    pass
-print(profile, end="")
-PY
-}
-
-resolve_bin() {
-  local profile="$1"
-  if [[ -n "${CF_IP_SYNC_BIN:-}" ]]; then
-    printf '%s' "$CF_IP_SYNC_BIN"
-    return
-  fi
-  if [[ -x "$HOME/.local/bin/cf-ip-access-sync" ]]; then
-    printf '%s' "$HOME/.local/bin/cf-ip-access-sync"
-    return
-  fi
-  local found
-  found="$(command -v cf-ip-access-sync 2>/dev/null || true)"
-  if [[ -n "$found" ]]; then
-    printf '%s' "$found"
-    return
-  fi
-  "$SYS_PYTHON" - "$HOME/Library/LaunchAgents/com.cf-ip-access-sync.${profile}.plist" <<'PY'
-import plistlib, sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-try:
-    with path.open("rb") as fh:
-        plist = plistlib.load(fh)
-    args = plist.get("ProgramArguments") or []
-    if args:
-        print(str(args[0]), end="")
-except Exception:
-    pass
-PY
-}
-
-PROFILE="$(resolve_profile)"
-BIN="$(resolve_bin "$PROFILE")"
-
-STATUS_JSON=""
-STATUS_ERR=""
-STATUS_RC=127
-
-ERR_FILE=""
-trap 'rm -f "${ERR_FILE:-}"' EXIT
-
-if [[ -n "$BIN" ]]; then
-  CMD=("$BIN" status --profile "$PROFILE" --json)
-  if [[ -n "${CF_IP_SYNC_STALE_AFTER:-}" ]]; then
-    CMD+=(--stale-after "$CF_IP_SYNC_STALE_AFTER")
-  fi
-  ERR_FILE="$(mktemp)"
-  STATUS_JSON="$("${CMD[@]}" 2>"$ERR_FILE")"
-  STATUS_RC=$?
-  STATUS_ERR="$(cat "$ERR_FILE" 2>/dev/null || true)"
-else
-  STATUS_ERR="cf-ip-access-sync executable not found"
-fi
-
-"$SYS_PYTHON" - "$PROFILE" "$BIN" "$STATUS_RC" "$APP_SUPPORT" "$LOGS_DIR" "${CF_IP_SYNC_STALE_AFTER:-}" <<'PY' "$STATUS_JSON" "$STATUS_ERR"
+exec "$SYS_PYTHON" - <<'PY'
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
+import json, os, plistlib, shutil, subprocess
 from pathlib import Path
-import sys
 from typing import Optional
 
-profile = sys.argv[1]
-bin_path = sys.argv[2]
-rc = int(sys.argv[3])
-app_support = Path(sys.argv[4])
-logs_dir = Path(sys.argv[5])
-stale_override = sys.argv[6]
-raw_stdout = sys.argv[7]
-raw_stderr = sys.argv[8].strip()
+HOME = Path.home()
+APP_SUPPORT = HOME / "Library" / "Application Support" / "cf-ip-access-sync"
+LOGS_DIR = HOME / "Library" / "Logs" / "cf-ip-access-sync"
+HEADERS = {
+    "ok": ("| sfimage=checkmark.shield", "Cloudflare IP Sync — OK | sfimage=checkmark.circle"),
+    "stale": ("| sfimage=exclamationmark.shield.fill sfcolor=orange", "Cloudflare IP Sync — Stale | sfimage=exclamationmark.triangle.fill sfcolor=orange color=orange"),
+    "failed": ("| sfimage=xmark.shield.fill sfcolor=red", "Cloudflare IP Sync — Failed | sfimage=xmark.octagon.fill sfcolor=red color=red"),
+}
 
 
 def sanitize(text: str) -> str:
     return " ".join(text.replace("|", "/").split())
+
+
+def load_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -137,9 +55,7 @@ def parse_iso(value: Optional[str]) -> Optional[datetime]:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 def human_age(seconds: Optional[int]) -> str:
@@ -147,121 +63,116 @@ def human_age(seconds: Optional[int]) -> str:
         return "never"
     if seconds < 60:
         return f"{seconds}s ago"
-    minutes, rem = divmod(seconds, 60)
-    if minutes < 60:
-        return f"{minutes}m {rem}s ago" if rem else f"{minutes}m ago"
-    hours, rem_m = divmod(minutes, 60)
-    if hours < 24:
-        return f"{hours}h {rem_m}m ago" if rem_m else f"{hours}h ago"
-    days, rem_h = divmod(hours, 24)
-    return f"{days}d {rem_h}h ago" if rem_h else f"{days}d ago"
+    for unit, size, sub_unit, sub_size in (("d", 86400, "h", 3600), ("h", 3600, "m", 60), ("m", 60, "s", 1)):
+        if seconds >= size:
+            major, rem = divmod(seconds, size)
+            minor = rem // sub_size
+            return f"{major}{unit} {minor}{sub_unit} ago" if minor else f"{major}{unit} ago"
+    return f"{seconds}s ago"
 
 
-def load_json_file(path: Path) -> dict:
+def resolve_profile(cfg: dict) -> str:
+    if os.environ.get("CF_IP_SYNC_PROFILE"):
+        return os.environ["CF_IP_SYNC_PROFILE"]
+    profiles = cfg.get("profiles")
+    if isinstance(profiles, dict) and len(profiles) == 1:
+        return next(iter(profiles))
+    return cfg["profile"] if isinstance(cfg.get("profile"), str) and cfg["profile"] else "default"
+
+
+def resolve_bin(profile: str) -> str:
+    if os.environ.get("CF_IP_SYNC_BIN"):
+        return os.environ["CF_IP_SYNC_BIN"]
+    local_bin = HOME / ".local" / "bin" / "cf-ip-access-sync"
+    if os.access(local_bin, os.X_OK):
+        return str(local_bin)
+    if found := shutil.which("cf-ip-access-sync"):
+        return found
+    plist = HOME / "Library" / "LaunchAgents" / f"com.cf-ip-access-sync.{profile}.plist"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        with plist.open("rb") as fh:
+            args = (plistlib.load(fh) or {}).get("ProgramArguments") or []
+        return str(args[0]) if args else ""
     except Exception:
-        return {}
+        return ""
 
 
-def resolve_stale_limit(payload: dict, cfg: dict) -> int:
-    if stale_override:
+def resolve_stale_limit(payload: dict, cfg: dict, profile: str) -> int:
+    for candidate in (os.environ.get("CF_IP_SYNC_STALE_AFTER"), payload.get("stale_after_seconds")):
         try:
-            val = int(stale_override)
-            if val > 0:
-                return val
-        except ValueError:
+            if int(candidate) > 0:
+                return int(candidate)
+        except (TypeError, ValueError):
             pass
-    val = payload.get("stale_after_seconds")
-    if isinstance(val, int) and val > 0:
-        return val
     profiles = cfg.get("profiles") if isinstance(cfg.get("profiles"), dict) else {}
     prof_cfg = profiles.get(profile) if isinstance(profiles.get(profile), dict) else cfg
-    interval = prof_cfg.get("interval_seconds", 900)
     try:
-        return int(interval) * 2 + 60
+        return int(prof_cfg.get("interval_seconds", 900)) * 2 + 60
     except (TypeError, ValueError):
         return 1860
 
 
-payload = {}
-if raw_stdout.strip():
-    try:
-        parsed = json.loads(raw_stdout)
-        if isinstance(parsed, dict):
-            payload = parsed
-    except json.JSONDecodeError:
-        payload = {}
+local_cfg = load_json(APP_SUPPORT / "config.json")
+profile = resolve_profile(local_cfg)
+bin_path = resolve_bin(profile)
+local_state = load_json(APP_SUPPORT / f"{profile}.state.json")
 
-local_state = load_json_file(app_support / f"{profile}.state.json")
-local_cfg = load_json_file(app_support / "config.json")
-now = datetime.now(timezone.utc)
-stale_limit = resolve_stale_limit(payload, local_cfg)
+payload: dict = {}
+rc, err = 127, ""
+if bin_path:
+    cmd = [bin_path, "status", "--profile", profile, "--local", "--json"]
+    if os.environ.get("CF_IP_SYNC_STALE_AFTER"):
+        cmd.extend(["--stale-after", os.environ["CF_IP_SYNC_STALE_AFTER"]])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        rc, err = proc.returncode, proc.stderr.strip()
+        parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        payload = parsed if isinstance(parsed, dict) else {}
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        err = str(exc)
+    except json.JSONDecodeError:
+        err = err or "invalid JSON from status command"
+else:
+    err = "cf-ip-access-sync executable not found"
 
 if payload and rc == 0:
-    health = str(payload.get("health") or "failed")
-    reason = str(payload.get("reason") or "")
-    current_ip = payload.get("current_ip")
-    cloudflare_ip = payload.get("cloudflare_ip")
-    ip_matches = bool(payload.get("ip_matches"))
-    last_success_at = payload.get("last_success_at") or local_state.get("last_success_at")
-    last_error = payload.get("last_error") or payload.get("cloudflare_error")
+    health, reason = str(payload.get("health") or "failed"), str(payload.get("reason") or "")
 else:
     health = "failed"
-    detail = raw_stderr or payload.get("reason") or payload.get("error") or f"status exited with code {rc}"
-    reason = f"CLI check failed (exit {rc}): {detail}"
-    current_ip = payload.get("current_ip")
-    cloudflare_ip = payload.get("cloudflare_ip")
-    ip_matches = False
-    last_success_at = payload.get("last_success_at") or local_state.get("last_success_at")
-    last_error = payload.get("last_error") or local_state.get("last_error")
+    reason = str(payload.get("reason") or payload.get("error") or err or f"status exited with code {rc}")
 
-# Independent staleness check using the wall clock and local state timestamp.
+families = local_state.get("families") if isinstance(local_state.get("families"), dict) else {}
+fallback_ip = next((v.get("current_ip") for v in families.values() if isinstance(v, dict) and v.get("current_ip")), None)
+current_ip = payload.get("current_ip") or fallback_ip
+cloudflare_ip = payload.get("cloudflare_ip")
+last_success_at = payload.get("last_success_at") or local_state.get("last_success_at")
+last_error = payload.get("last_error") or payload.get("cloudflare_error") or local_state.get("last_error")
+
 last_dt = parse_iso(last_success_at)
-age_seconds = max(0, int((now - last_dt).total_seconds())) if last_dt is not None else None
-if health == "ok":
-    if age_seconds is None:
-        health = "stale"
-        reason = "no recorded successful sync yet"
-    elif age_seconds > stale_limit:
-        health = "stale"
-        reason = f"last sync was {age_seconds}s ago (limit {stale_limit}s)"
+age = max(0, int((datetime.now(timezone.utc) - last_dt).total_seconds())) if last_dt is not None else None
+stale_limit = resolve_stale_limit(payload, local_cfg, profile)
+if health == "ok" and age is None:
+    health, reason = "stale", "no recorded successful sync yet"
+elif health == "ok" and age is not None and age > stale_limit:
+    health, reason = "stale", f"last sync was {age}s ago (limit {stale_limit}s)"
 
-if health == "ok":
-    print("CF OK | sfimage=checkmark.shield.fill sfcolor=green color=green")
-    status_line = "Status: OK | color=green"
-elif health == "stale":
-    print("CF STALE | sfimage=exclamationmark.shield.fill sfcolor=red color=red")
-    status_line = f"Status: STALE - {sanitize(reason)} | color=red"
-else:
-    print("CF FAIL | sfimage=xmark.shield.fill sfcolor=red color=red")
-    status_line = f"Status: FAILED - {sanitize(reason)} | color=red"
-
-print("---")
-print(status_line)
+bar, status_line = HEADERS.get(health, HEADERS["failed"])
+print(f"{bar}\n---\n{status_line}")
+if health != "ok" and reason:
+    print(f"Reason: {sanitize(reason)}")
 print(f"Profile: {sanitize(profile)}")
-print(f"Current IP: {sanitize(str(current_ip)) if current_ip else 'unavailable'}")
-if cloudflare_ip:
-    match_note = "matches" if ip_matches else "mismatch"
-    print(f"Cloudflare IP: {sanitize(str(cloudflare_ip))} ({match_note})")
-else:
-    print("Cloudflare IP: none")
-if last_success_at:
-    print(f"Last Success: {human_age(age_seconds)} ({sanitize(str(last_success_at))})")
-else:
-    print("Last Success: never")
-if last_error:
-    print(f"Last Error: {sanitize(str(last_error))[:120]} | color=red")
+print(f"IP: {sanitize(str(current_ip))}" if current_ip else "IP: unknown")
+if cloudflare_ip and payload.get("ip_matches") is False:
+    print(f"Cloudflare IP: {sanitize(str(cloudflare_ip))} (mismatch) | color=red")
+print(f"Last sync: {human_age(age)}")
+if last_error and sanitize(str(last_error)) != sanitize(reason):
+    print(f"Error: {sanitize(str(last_error))[:120]} | color=red")
 
 print("---")
 if bin_path:
-    escaped_bin = bin_path.replace("'", "\\'")
-    print(
-        f"Sync Now | sfimage=arrow.clockwise shell='{escaped_bin}' "
-        f"param1=sync param2=--profile param3={sanitize(profile)} terminal=false refresh=true"
-    )
-print("Refresh Status | sfimage=arrow.triangle.2.circlepath refresh=true")
-escaped_logs = str(logs_dir).replace("'", "\\'")
-print(f"Open Logs | sfimage=doc.text shell=/usr/bin/open param1='{escaped_logs}' terminal=false")
+    eb, sp = bin_path.replace("'", "\\'"), sanitize(profile)
+    print(f"Sync Now | sfimage=arrow.clockwise shell='{eb}' param1=sync param2=--profile param3={sp} terminal=false refresh=true")
+    print(f"Check Live Status | sfimage=network shell='{eb}' param1=status param2=--profile param3={sp} terminal=true")
+print("Refresh | sfimage=arrow.triangle.2.circlepath refresh=true")
+print(f"Open Logs | sfimage=doc.text shell=/usr/bin/open param1='{str(LOGS_DIR).replace(chr(39), chr(92) + chr(39))}' terminal=false")
 PY

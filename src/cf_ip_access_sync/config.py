@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 
 
@@ -138,9 +139,34 @@ def load_profile_config(profile: str = "default", path: Path | None = None) -> P
         raise ConfigError(f"invalid profile config {profile}: {exc}") from exc
 
 
+def write_private_file(path: Path, content: str, *, dir_mode: int | None = None) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if dir_mode is not None:
+        os.chmod(path.parent, dir_mode)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(content)
+        os.chmod(tmp_path, 0o600)
+        tmp_path.replace(path)
+        os.chmod(path, 0o600)
+        return path
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def save_profile_config(config: ProfileConfig, path: Path | None = None) -> Path:
     selected = path or config_path()
-    selected.parent.mkdir(parents=True, exist_ok=True)
     data: dict[str, Any]
     if selected.exists():
         try:
@@ -151,15 +177,8 @@ def save_profile_config(config: ProfileConfig, path: Path | None = None) -> Path
         data = {}
     profiles = dict(data.get("profiles") or {})
     profiles[config.profile] = config.to_dict()
-    data = {"profiles": profiles}
-    tmp_path = selected.with_suffix(selected.suffix + ".tmp")
-    with tmp_path.open("w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.chmod(tmp_path, 0o600)
-    tmp_path.replace(selected)
-    os.chmod(selected, 0o600)
-    return selected
+    content = json.dumps({"profiles": profiles}, indent=2, sort_keys=True) + "\n"
+    return write_private_file(selected, content)
 
 
 def mask_account_id(account_id: str) -> str:

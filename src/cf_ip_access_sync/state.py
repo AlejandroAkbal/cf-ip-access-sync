@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 from typing import Any, Iterable
 
-from .config import app_support_dir, validate_profile
+from .config import app_support_dir, validate_profile, write_private_file
 from .sync import SyncResult
 
 
@@ -28,9 +27,7 @@ def parse_iso_utc(value: str | None) -> datetime | None:
         parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
 def default_stale_after_seconds(interval_seconds: int) -> int:
@@ -47,26 +44,18 @@ class SyncState:
     families: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "profile": self.profile,
-            "last_attempt_at": self.last_attempt_at,
-            "last_success_at": self.last_success_at,
-            "last_result": self.last_result,
-            "last_error": self.last_error,
-            "families": dict(self.families),
-        }
+        return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], profile: str) -> "SyncState":
         raw_families = data.get("families")
-        families = dict(raw_families) if isinstance(raw_families, dict) else {}
         return cls(
             profile=str(data.get("profile") or profile),
             last_attempt_at=data.get("last_attempt_at"),
             last_success_at=data.get("last_success_at"),
             last_result=data.get("last_result"),
             last_error=data.get("last_error"),
-            families=families,
+            families=dict(raw_families) if isinstance(raw_families, dict) else {},
         )
 
 
@@ -75,26 +64,15 @@ def load_sync_state(profile: str, home: Path | None = None) -> SyncState | None:
     if not path.exists():
         return None
     try:
-        with path.open("r", encoding="utf-8") as fh:
-            data = json.load(fh)
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(data, dict):
-        return None
-    return SyncState.from_dict(data, profile=profile)
+    return SyncState.from_dict(data, profile=profile) if isinstance(data, dict) else None
 
 
 def save_sync_state(state: SyncState, home: Path | None = None) -> Path:
-    path = state_path(state.profile, home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    with tmp_path.open("w", encoding="utf-8") as fh:
-        json.dump(state.to_dict(), fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.chmod(tmp_path, 0o600)
-    tmp_path.replace(path)
-    os.chmod(path, 0o600)
-    return path
+    content = json.dumps(state.to_dict(), indent=2, sort_keys=True) + "\n"
+    return write_private_file(state_path(state.profile, home), content)
 
 
 def record_sync_success(
@@ -105,16 +83,16 @@ def record_sync_success(
     home: Path | None = None,
 ) -> SyncState:
     timestamp = format_iso_utc(now)
-    families: dict[str, dict[str, Any]] = {}
-    for result in results:
-        if result.action == "duplicate_deleted":
-            continue
-        families[result.family] = {
+    families = {
+        result.family: {
             "current_ip": result.current_ip,
             "action": result.action,
             "rule_id": result.rule_id,
             "detail": result.detail or None,
         }
+        for result in results
+        if result.action != "duplicate_deleted"
+    }
     state = SyncState(
         profile=profile,
         last_attempt_at=timestamp,
@@ -156,6 +134,7 @@ def evaluate_health(
     token_source: str,
     cloudflare_error: str | None,
     stale_after_seconds: int,
+    live: bool = True,
     now: datetime | None = None,
 ) -> tuple[str, str, int | None]:
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -167,12 +146,13 @@ def evaluate_health(
     if token_source == "error" or cloudflare_error:
         return "failed", cloudflare_error or "Cloudflare check failed", age_seconds
 
-    for family in configured_families:
-        family_info = families_status.get(family) or {}
-        if not family_info.get("current_ip"):
-            return "failed", f"could not detect public {family} address", age_seconds
-        if not family_info.get("covered"):
-            return "failed", f"Cloudflare rule for {family} does not match current IP", age_seconds
+    if live:
+        for family in configured_families:
+            info = families_status.get(family) or {}
+            if not info.get("current_ip"):
+                return "failed", f"could not detect public {family} address", age_seconds
+            if not info.get("covered"):
+                return "failed", f"Cloudflare rule for {family} does not match current IP", age_seconds
 
     if state is not None and state.last_result == "error":
         return "failed", state.last_error or "last sync failed", age_seconds
