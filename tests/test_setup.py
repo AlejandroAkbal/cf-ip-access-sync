@@ -5,7 +5,7 @@ import io
 import pytest
 
 from cf_ip_access_sync.cli import build_parser, main
-from cf_ip_access_sync.config import DEFAULT_INTERVAL_SECONDS, load_profile_config
+from cf_ip_access_sync.config import ConfigError, DEFAULT_INTERVAL_SECONDS, load_profile_config
 from cf_ip_access_sync.setup import (
     DEFAULT_SETUP_INTERVAL_SECONDS,
     DEFAULT_SETUP_PROFILE,
@@ -234,3 +234,25 @@ def test_configure_saves_fifteen_minute_default_interval(tmp_path, monkeypatch):
 
     assert main(["configure", "--account-id", "abc123def456", "--profile", "work"]) == 0
     assert load_profile_config("work").interval_seconds == 900
+
+
+@pytest.mark.parametrize("bad_interval", [0, -5])
+def test_setup_rejects_non_positive_interval_before_prompting(bad_interval, capsys):
+    def fail_if_prompted(_prompt):
+        raise AssertionError("setup must reject non-positive --interval before prompting")
+
+    with pytest.raises(ConfigError, match="positive"):
+        collect_setup_answers(
+            profile="work",
+            account_id="abc123def456",
+            interval=bad_interval,
+            ipv6=False,
+            no_agent=True,
+            input_func=fail_if_prompted,
+            secret_func=fail_if_prompted,
+            output=io.StringIO(),
+        )
+
+    rc = main(["setup", "--profile", "work", "--account-id", "abc123def456", "--interval", str(bad_interval), "--no-agent"])
+    assert rc == 1
+    assert "positive" in capsys.readouterr().err

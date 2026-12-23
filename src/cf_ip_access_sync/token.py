@@ -42,8 +42,11 @@ def get_token(profile: str, *, home: Path | None = None) -> str | None:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as exc:
-        raise TokenError(f"failed to read token file {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise TokenError(f"failed to read token file: invalid UTF-8 ({path})") from exc
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        raise TokenError(f"failed to read token file: {reason} ({path})") from exc
     if not raw.strip(" \t\r\n"):
         return None
     return validate_token(raw)

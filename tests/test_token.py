@@ -112,3 +112,28 @@ def test_insecure_permissions_error_leads_with_cause_and_fix(tmp_path):
 
     # The menu bar cuts this line at 60 characters, including "Reason: ".
     assert str(excinfo.value)[:52].startswith("insecure permissions 0644 on token file; chmod 600")
+
+
+def test_token_read_errors_lead_with_cause_and_never_leak_token(tmp_path):
+    deep_home = tmp_path / "very-long-home-directory-name-for-swiftbar-truncation-check"
+    secret = "super-secret-token-xyz"
+    path = store_token("work", secret, home=deep_home)
+
+    os.chmod(path, 0o000)
+    try:
+        with pytest.raises(TokenError) as perm_exc:
+            get_token("work", home=deep_home)
+    finally:
+        os.chmod(path, 0o600)
+
+    # SwiftBar cuts "Reason: <msg>" at 60 chars, leaving 52 chars for the error message.
+    assert "Permission denied" in str(perm_exc.value)[:52]
+    assert secret not in str(perm_exc.value)
+
+    path.write_bytes(f"{secret}\xff\xfe".encode("latin1"))
+    os.chmod(path, 0o600)
+    with pytest.raises(TokenError) as utf8_exc:
+        get_token("work", home=deep_home)
+
+    assert "UTF-8" in str(utf8_exc.value)[:52]
+    assert secret not in str(utf8_exc.value)

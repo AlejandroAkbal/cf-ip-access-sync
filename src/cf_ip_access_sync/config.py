@@ -11,6 +11,7 @@ from typing import Any
 
 APP_NAME = "cf-ip-access-sync"
 DEFAULT_INTERVAL_SECONDS = 900
+MAX_INTERVAL_SECONDS = 86400
 VALID_FAMILIES = {"ipv4", "ipv6"}
 PROFILE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -29,9 +30,13 @@ class ProfileConfig:
     cleanup_duplicates: bool = True
 
     def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
         validate_profile(self.profile)
-        if not self.account_id:
+        if not isinstance(self.account_id, str) or not self.account_id.strip():
             raise ConfigError("account_id is required")
+        self.account_id = self.account_id.strip()
         if self.managed_note_marker is None:
             self.managed_note_marker = base_managed_marker(self.profile)
         normalized = []
@@ -43,8 +48,7 @@ class ProfileConfig:
         if not normalized:
             raise ConfigError("at least one IP family must be configured")
         self.ip_versions = normalized
-        if self.interval_seconds <= 0:
-            raise ConfigError("interval_seconds must be positive")
+        validate_interval(self.interval_seconds)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,12 +65,15 @@ class ProfileConfig:
         merged = dict(data)
         if profile is not None:
             merged["profile"] = profile
+        raw_interval = merged.get("interval_seconds", DEFAULT_INTERVAL_SECONDS)
+        if isinstance(raw_interval, bool):
+            raise ConfigError("interval_seconds must be positive")
         return cls(
             account_id=str(merged.get("account_id", "")),
             profile=str(merged.get("profile", "default")),
             managed_note_marker=merged.get("managed_note_marker"),
             ip_versions=list(merged.get("ip_versions", ["ipv4"])),
-            interval_seconds=int(merged.get("interval_seconds", DEFAULT_INTERVAL_SECONDS)),
+            interval_seconds=int(raw_interval),
             cleanup_duplicates=bool(merged.get("cleanup_duplicates", True)),
         )
 
@@ -74,6 +81,14 @@ class ProfileConfig:
 def validate_profile(profile: str) -> None:
     if not profile or not PROFILE_RE.fullmatch(profile):
         raise ConfigError("profile must contain only letters, numbers, dot, underscore, or dash")
+
+
+def validate_interval(interval: int) -> int:
+    if isinstance(interval, bool) or not isinstance(interval, int) or interval <= 0:
+        raise ConfigError("interval_seconds must be positive")
+    if interval > MAX_INTERVAL_SECONDS:
+        raise ConfigError(f"interval_seconds must be at most {MAX_INTERVAL_SECONDS} (one day)")
+    return interval
 
 
 def base_managed_marker(profile: str) -> str:
@@ -175,6 +190,7 @@ def write_private_file(path: Path, content: str, *, dir_mode: int | None = None)
 
 
 def save_profile_config(config: ProfileConfig, path: Path | None = None) -> Path:
+    config.validate()
     selected = path or config_path()
     data: dict[str, Any]
     if selected.exists():
