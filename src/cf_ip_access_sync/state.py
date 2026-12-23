@@ -3,11 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 from typing import Any, Iterable
 
-from .config import app_support_dir, validate_profile
+from .config import app_support_dir, validate_profile, write_private_file
 from .sync import SyncResult
 
 
@@ -57,11 +56,29 @@ class SyncState:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], profile: str) -> "SyncState":
+    def from_dict(cls, data: dict[str, Any], profile: str) -> "SyncState | None":
+        raw_profile = data.get("profile")
+        if raw_profile is not None and not isinstance(raw_profile, str):
+            return None
+        for key in ("last_attempt_at", "last_success_at", "last_result", "last_error"):
+            value = data.get(key)
+            if value is not None and not isinstance(value, str):
+                return None
         raw_families = data.get("families")
-        families = dict(raw_families) if isinstance(raw_families, dict) else {}
+        families: dict[str, dict[str, Any]] = {}
+        if raw_families is not None:
+            if not isinstance(raw_families, dict):
+                return None
+            for family, info in raw_families.items():
+                if not isinstance(family, str) or not isinstance(info, dict):
+                    return None
+                for field_name in ("current_ip", "action", "rule_id", "detail"):
+                    val = info.get(field_name)
+                    if val is not None and not isinstance(val, str):
+                        return None
+                families[family] = dict(info)
         return cls(
-            profile=str(data.get("profile") or profile),
+            profile=raw_profile or profile,
             last_attempt_at=data.get("last_attempt_at"),
             last_success_at=data.get("last_success_at"),
             last_result=data.get("last_result"),
@@ -85,16 +102,8 @@ def load_sync_state(profile: str, home: Path | None = None) -> SyncState | None:
 
 
 def save_sync_state(state: SyncState, home: Path | None = None) -> Path:
-    path = state_path(state.profile, home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    with tmp_path.open("w", encoding="utf-8") as fh:
-        json.dump(state.to_dict(), fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.chmod(tmp_path, 0o600)
-    tmp_path.replace(path)
-    os.chmod(path, 0o600)
-    return path
+    content = json.dumps(state.to_dict(), indent=2, sort_keys=True) + "\n"
+    return write_private_file(state_path(state.profile, home), content)
 
 
 def record_sync_success(
@@ -156,30 +165,36 @@ def evaluate_health(
     token_source: str,
     cloudflare_error: str | None,
     stale_after_seconds: int,
+    live: bool = True,
     now: datetime | None = None,
 ) -> tuple[str, str, int | None]:
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     last_success = parse_iso_utc(state.last_success_at if state else None)
-    age_seconds = max(0, int((current_time - last_success).total_seconds())) if last_success is not None else None
+    delta_seconds = (current_time - last_success).total_seconds() if last_success is not None else None
+    age_seconds = int(delta_seconds) if delta_seconds is not None else None
 
     if token_source == "missing":
         return "failed", "Cloudflare token missing", age_seconds
     if token_source == "error" or cloudflare_error:
         return "failed", cloudflare_error or "Cloudflare check failed", age_seconds
 
-    for family in configured_families:
-        family_info = families_status.get(family) or {}
-        if not family_info.get("current_ip"):
-            return "failed", f"could not detect public {family} address", age_seconds
-        if not family_info.get("covered"):
-            return "failed", f"Cloudflare rule for {family} does not match current IP", age_seconds
+    if live:
+        for family in configured_families:
+            family_info = families_status.get(family) or {}
+            if not family_info.get("current_ip"):
+                return "failed", f"could not detect public {family} address", age_seconds
+            if not family_info.get("covered"):
+                return "failed", f"Cloudflare rule for {family} does not match current IP", age_seconds
 
     if state is not None and state.last_result == "error":
         return "failed", state.last_error or "last sync failed", age_seconds
 
-    if age_seconds is None:
+    if delta_seconds is None:
         return "stale", "no recorded successful sync yet", None
-    if age_seconds > stale_after_seconds:
+    if delta_seconds < 0:
+        ahead = max(1, int(-delta_seconds))
+        return "stale", f"last sync timestamp is in the future ({ahead}s ahead)", -ahead
+    if age_seconds is not None and age_seconds > stale_after_seconds:
         return "stale", f"last sync was {age_seconds}s ago (limit {stale_after_seconds}s)", age_seconds
 
     return "ok", "synced and fresh", age_seconds

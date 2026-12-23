@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 import os
+
+import pytest
 
 from cf_ip_access_sync.state import (
     SyncState,
@@ -86,7 +89,7 @@ def test_evaluate_health_ok_when_fresh_and_covered():
         state=state,
         configured_families=["ipv4"],
         families_status=families,
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -107,7 +110,7 @@ def test_evaluate_health_stale_when_last_success_exceeds_threshold():
         state=state,
         configured_families=["ipv4"],
         families_status=families,
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -126,7 +129,7 @@ def test_evaluate_health_stale_when_no_state_recorded_yet():
         state=None,
         configured_families=["ipv4"],
         families_status=families,
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -150,7 +153,7 @@ def test_evaluate_health_failed_on_ip_mismatch_or_error_conditions():
         state=fresh,
         configured_families=["ipv4"],
         families_status={"ipv4": {"current_ip": EXAMPLE_IP, "covered": False}},
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -172,7 +175,7 @@ def test_evaluate_health_failed_on_ip_mismatch_or_error_conditions():
         state=fresh,
         configured_families=["ipv4"],
         families_status={"ipv4": {"current_ip": EXAMPLE_IP, "covered": True}},
-        token_source="keychain",
+        token_source="file",
         cloudflare_error="Cloudflare HTTP 401",
         stale_after_seconds=660,
         now=now,
@@ -190,7 +193,7 @@ def test_evaluate_health_failed_on_ip_mismatch_or_error_conditions():
         state=failed_state,
         configured_families=["ipv4"],
         families_status={"ipv4": {"current_ip": EXAMPLE_IP, "covered": True}},
-        token_source="keychain",
+        token_source="file",
         cloudflare_error=None,
         stale_after_seconds=660,
         now=now,
@@ -205,3 +208,45 @@ def test_load_sync_state_returns_none_for_non_utf8_file(tmp_path):
     path.write_bytes(b"\xff\xfe{")
 
     assert load_sync_state("laptop", tmp_path) is None
+
+
+def test_evaluate_health_stale_when_last_success_is_in_the_future():
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    families = {"ipv4": {"current_ip": EXAMPLE_IP, "covered": True}}
+
+    for delta in (timedelta(milliseconds=500), timedelta(seconds=120)):
+        future = (now + delta).isoformat().replace("+00:00", "Z")
+        state = SyncState(profile="work", last_attempt_at=future, last_success_at=future, last_result="ok")
+        health, reason, age = evaluate_health(
+            state=state,
+            configured_families=["ipv4"],
+            families_status=families,
+            token_source="file",
+            cloudflare_error=None,
+            stale_after_seconds=660,
+            now=now,
+        )
+        assert health == "stale"
+        assert "future" in reason
+        assert age is not None and age < 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"profile": "work", "families": {"ipv4": EXAMPLE_IP}},
+        {"profile": "work", "families": ["ipv4"]},
+        {"profile": "work", "families": {"ipv4": {"current_ip": 12345}}},
+        {"profile": "work", "last_success_at": 12345},
+        {"profile": "work", "last_attempt_at": ["2026-06-01T12:00:00Z"]},
+        {"profile": "work", "last_result": 1},
+        {"profile": "work", "last_error": {"msg": "boom"}},
+        {"profile": 123, "last_result": "ok"},
+    ],
+)
+def test_load_sync_state_returns_none_for_wrong_typed_state_data(tmp_path, payload):
+    path = state_path("work", tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert load_sync_state("work", tmp_path) is None

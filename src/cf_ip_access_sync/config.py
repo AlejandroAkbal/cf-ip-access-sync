@@ -5,12 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 
 
 APP_NAME = "cf-ip-access-sync"
 DEFAULT_INTERVAL_SECONDS = 900
-DEFAULT_LOG_LEVEL = "INFO"
 VALID_FAMILIES = {"ipv4", "ipv6"}
 PROFILE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -26,7 +26,6 @@ class ProfileConfig:
     managed_note_marker: str | None = None
     ip_versions: list[str] = field(default_factory=lambda: ["ipv4"])
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
-    log_level: str = DEFAULT_LOG_LEVEL
     cleanup_duplicates: bool = True
 
     def __post_init__(self) -> None:
@@ -54,7 +53,6 @@ class ProfileConfig:
             "managed_note_marker": self.managed_note_marker,
             "ip_versions": list(self.ip_versions),
             "interval_seconds": self.interval_seconds,
-            "log_level": self.log_level,
             "cleanup_duplicates": self.cleanup_duplicates,
         }
 
@@ -69,7 +67,6 @@ class ProfileConfig:
             managed_note_marker=merged.get("managed_note_marker"),
             ip_versions=list(merged.get("ip_versions", ["ipv4"])),
             interval_seconds=int(merged.get("interval_seconds", DEFAULT_INTERVAL_SECONDS)),
-            log_level=str(merged.get("log_level", DEFAULT_LOG_LEVEL)),
             cleanup_duplicates=bool(merged.get("cleanup_duplicates", True)),
         )
 
@@ -118,6 +115,20 @@ def load_config_file(path: Path | None = None) -> dict[str, Any]:
     return data
 
 
+def default_profile_name(path: Path | None = None) -> str:
+    try:
+        data = load_config_file(path)
+    except ConfigError:
+        return "default"
+    profiles = data.get("profiles")
+    if isinstance(profiles, dict) and len(profiles) == 1:
+        only = next(iter(profiles))
+        if isinstance(only, str) and only:
+            return only
+    profile = data.get("profile")
+    return profile if isinstance(profile, str) and profile else "default"
+
+
 def load_profile_config(profile: str = "default", path: Path | None = None) -> ProfileConfig:
     validate_profile(profile)
     data = load_config_file(path)
@@ -138,9 +149,33 @@ def load_profile_config(profile: str = "default", path: Path | None = None) -> P
         raise ConfigError(f"invalid profile config {profile}: {exc}") from exc
 
 
+def write_private_file(path: Path, content: str, *, dir_mode: int | None = None) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if dir_mode is not None:
+        os.chmod(path.parent, dir_mode)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(content)
+        os.chmod(tmp_path, 0o600)
+        tmp_path.replace(path)
+        return path
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def save_profile_config(config: ProfileConfig, path: Path | None = None) -> Path:
     selected = path or config_path()
-    selected.parent.mkdir(parents=True, exist_ok=True)
     data: dict[str, Any]
     if selected.exists():
         try:
@@ -151,15 +186,8 @@ def save_profile_config(config: ProfileConfig, path: Path | None = None) -> Path
         data = {}
     profiles = dict(data.get("profiles") or {})
     profiles[config.profile] = config.to_dict()
-    data = {"profiles": profiles}
-    tmp_path = selected.with_suffix(selected.suffix + ".tmp")
-    with tmp_path.open("w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.chmod(tmp_path, 0o600)
-    tmp_path.replace(selected)
-    os.chmod(selected, 0o600)
-    return selected
+    content = json.dumps({"profiles": profiles}, indent=2, sort_keys=True) + "\n"
+    return write_private_file(selected, content)
 
 
 def mask_account_id(account_id: str) -> str:
