@@ -168,9 +168,11 @@ chmod +x ~/.config/swiftbar/cf-ip-access-sync.1m.sh
 
 Point SwiftBar at `~/.config/swiftbar` on first launch. The plugin refreshes every minute and runs `cf-ip-access-sync status --local --swiftbar` (no network or Keychain calls every minute; falls back to the red icon if the CLI is missing, fails, or hangs):
 
-- Monochrome shield (`checkmark.shield`): last recorded sync succeeded and is within the staleness limit — icon-only, adapts to Light/Dark mode.
-- Orange shield (`:exclamationmark.shield.fill:`): last successful sync is missing, in the future, or older than the staleness limit.
-- Red shield (`:xmark.shield.fill:`): last sync failed, token file is missing or has insecure permissions, config is corrupt, or the CLI failed to run.
+- Monochrome Cloudflare cloud (`templateImage`): last recorded sync succeeded and is within the staleness limit — icon-only, adapts to Light/Dark mode.
+- Orange Cloudflare cloud with `!` triangle badge (`image`): last successful sync is missing, in the future, or older than the staleness limit.
+- Red Cloudflare cloud with `×` circle badge (`image`): last sync failed, token file is missing or has insecure permissions, config is corrupt, or the CLI failed to run.
+
+The embedded Retina (`52×36` px at 144 DPI / `26×18` pt) icons are derived from [Simple Icons](https://github.com/simple-icons/simple-icons) (`cloudflare.svg`, CC0-1.0). Cloudflare and the Cloudflare logo are trademarks and/or registered trademarks of Cloudflare, Inc.; this project is not affiliated with or endorsed by Cloudflare, Inc.
 
 Because the menu checks local state every minute instead of querying Cloudflare, a changed IP or deleted rule can still show OK for up to one sync interval plus 1 minute while the LaunchAgent is running, or up to `2 * interval_seconds + 60` seconds plus 1 minute (about 32 minutes at the 900 s default, or 12 minutes at 300 s) if the LaunchAgent stops.
 
