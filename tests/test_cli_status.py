@@ -521,3 +521,76 @@ def test_configure_token_only_rejects_flags_it_would_ignore(extra, capsys):
 
     assert rc == 1
     assert "--account-id is required" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad_interval", ["-5", "0"])
+def test_install_agent_rejects_non_positive_interval_without_corrupting_config(
+    bad_interval, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
+    save_profile_config(ProfileConfig(account_id="abc123def456", profile="work", interval_seconds=300))
+    store_token("work", "dummy-token-123", home=tmp_path)
+    monkeypatch.setattr(cli, "_console_script_path", lambda: tmp_path / "bin" / "cf-ip-access-sync")
+
+    def fail_if_installed(*args, **kwargs):
+        raise AssertionError("install_launch_agent must not run for an invalid interval")
+
+    monkeypatch.setattr(cli, "install_launch_agent", fail_if_installed)
+
+    rc = cli.main(["install-agent", "--profile", "work", "--interval", bad_interval])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "positive" in captured.err
+    assert load_profile_config("work").interval_seconds == 300
+    assert cli.main(["status", "--profile", "work", "--local"]) == 0
+
+
+@pytest.mark.parametrize("bad_account_id", ["", "   "])
+def test_configure_rejects_empty_account_id_with_token_stdin(bad_account_id, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    save_profile_config(ProfileConfig(account_id="abc123def456", profile="work", interval_seconds=300))
+    store_token("work", "good-existing-token", home=tmp_path)
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("replacement-token\n"))
+
+    rc = cli.main(["configure", "--profile", "work", "--account-id", bad_account_id, "--token-stdin"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "account_id" in captured.err
+    assert load_profile_config("work").account_id == "abc123def456"
+    assert get_token("work", home=tmp_path) == "good-existing-token"
+
+
+def test_configure_preserves_saved_ipv6_when_flag_is_absent(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    save_profile_config(
+        ProfileConfig(
+            account_id="abc123def456",
+            profile="work",
+            interval_seconds=900,
+            ip_versions=["ipv4", "ipv6"],
+        )
+    )
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("dummy-token-123\n"))
+
+    rc = cli.main(
+        [
+            "configure",
+            "--profile",
+            "work",
+            "--account-id",
+            "abc123def456",
+            "--interval",
+            "300",
+            "--token-stdin",
+        ]
+    )
+
+    assert rc == 0
+    cfg = load_profile_config("work")
+    assert cfg.interval_seconds == 300
+    assert cfg.ip_versions == ["ipv4", "ipv6"]
+    assert get_token("work", home=tmp_path) == "dummy-token-123"

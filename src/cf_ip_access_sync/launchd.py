@@ -6,7 +6,7 @@ import plistlib
 import subprocess
 from typing import Any, Callable
 
-from .config import APP_NAME, validate_profile
+from .config import APP_NAME, validate_interval, validate_profile
 
 
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -41,8 +41,7 @@ def build_launch_agent_plist(profile: str, executable: Path, interval: int, home
     executable_path = Path(executable)
     if not executable_path.is_absolute():
         raise ValueError("LaunchAgent executable path must be absolute")
-    if interval <= 0:
-        raise ValueError("LaunchAgent interval must be positive")
+    validate_interval(interval)
     log_root = logs_dir(home)
     return {
         "Label": agent_label(profile),

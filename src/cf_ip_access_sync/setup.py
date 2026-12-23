@@ -5,7 +5,7 @@ import getpass
 import sys
 from typing import Callable, TextIO
 
-from .config import DEFAULT_INTERVAL_SECONDS, ProfileConfig, save_profile_config
+from .config import DEFAULT_INTERVAL_SECONDS, ProfileConfig, save_profile_config, validate_interval
 from .token import store_token
 
 
@@ -63,6 +63,9 @@ def collect_setup_answers(
     secret_func: SecretFunc = getpass.getpass,
     output: TextIO = sys.stdout,
 ) -> SetupAnswers:
+    default_interval = (
+        DEFAULT_SETUP_INTERVAL_SECONDS if interval is None else validate_interval(interval)
+    )
     selected_profile = _prompt_text(
         "Profile",
         default=profile or DEFAULT_SETUP_PROFILE,
@@ -103,7 +106,7 @@ def collect_setup_answers(
     )
     selected_interval = _prompt_interval(
         "Sync interval seconds",
-        default=interval or DEFAULT_SETUP_INTERVAL_SECONDS,
+        default=default_interval,
         input_func=input_func,
         output=output,
     )
@@ -143,6 +146,8 @@ def run_setup(
     save_config_func: Callable[[ProfileConfig], object] = save_profile_config,
     store_token_func: Callable[[str, str], object] = store_token,
 ) -> int:
+    if interval is not None:
+        validate_interval(interval)
     ensure_interactive(stdin)
     answers = collect_setup_answers(
         profile=profile,
