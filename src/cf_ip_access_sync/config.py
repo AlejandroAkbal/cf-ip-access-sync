@@ -11,6 +11,7 @@ from typing import Any
 
 APP_NAME = "cf-ip-access-sync"
 DEFAULT_INTERVAL_SECONDS = 900
+MAX_INTERVAL_SECONDS = 86400
 VALID_FAMILIES = {"ipv4", "ipv6"}
 PROFILE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -85,6 +86,8 @@ def validate_profile(profile: str) -> None:
 def validate_interval(interval: int) -> int:
     if isinstance(interval, bool) or not isinstance(interval, int) or interval <= 0:
         raise ConfigError("interval_seconds must be positive")
+    if interval > MAX_INTERVAL_SECONDS:
+        raise ConfigError(f"interval_seconds must be at most {MAX_INTERVAL_SECONDS} (one day)")
     return interval
 
 

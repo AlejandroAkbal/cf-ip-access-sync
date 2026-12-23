@@ -81,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     configure.add_argument("--profile", default="default")
     configure.add_argument("--token-stdin", action="store_true")
     configure.add_argument("--interval", type=int, help="Sync interval in seconds (needs --account-id)")
-    configure.add_argument("--ipv6", action="store_true", help="Enable IPv6 syncing in the saved profile (needs --account-id)")
+    configure.add_argument("--ipv6", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable IPv6 syncing in the saved profile (needs --account-id)")
 
     sync = subparsers.add_parser("sync", help="Perform one idempotent sync")
     sync.add_argument("--profile", default="default")
@@ -171,15 +171,15 @@ def _setup(args: argparse.Namespace) -> int:
 
 
 def _configure(args: argparse.Namespace) -> int:
-    if args.account_id is None and (args.interval is not None or args.ipv6):
-        raise CLIError("--account-id is required with --interval or --ipv6")
+    if args.account_id is None and (args.interval is not None or args.ipv6 is not None):
+        raise CLIError("--account-id is required with --interval, --ipv6, or --no-ipv6")
     if args.account_id is not None:
         try:
             existing = load_profile_config(args.profile)
         except ConfigError:
             existing = None
-        if args.ipv6:
-            ip_versions = ["ipv4", "ipv6"]
+        if args.ipv6 is not None:
+            ip_versions = ["ipv4", "ipv6"] if args.ipv6 else ["ipv4"]
         elif existing is not None:
             ip_versions = list(existing.ip_versions)
         else:
@@ -522,11 +522,11 @@ def _render_swiftbar_error(reason: str) -> str:
 def _install_agent(args: argparse.Namespace) -> int:
     config = load_profile_config(args.profile)
     interval = config.interval_seconds if args.interval is None else validate_interval(args.interval)
+    executable = _console_script_path()
+    path = install_launch_agent(config.profile, executable, interval)
     if args.interval is not None:
         config.interval_seconds = interval
         save_profile_config(config)
-    executable = _console_script_path()
-    path = install_launch_agent(config.profile, executable, interval)
     print(f"installed profile={config.profile} plist={path} interval={interval}")
     return 0
 
@@ -554,10 +554,11 @@ def _dry_run_for_profile(profile: str) -> int:
 def _install_agent_for_profile(profile: str, interval: int) -> Path:
     validate_interval(interval)
     config = load_profile_config(profile)
+    executable = _console_script_path()
+    path = install_launch_agent(config.profile, executable, interval)
     config.interval_seconds = interval
     save_profile_config(config)
-    executable = _console_script_path()
-    return install_launch_agent(config.profile, executable, interval)
+    return path
 
 
 def _uninstall_agent(args: argparse.Namespace) -> int:

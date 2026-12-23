@@ -5,7 +5,7 @@ import getpass
 import sys
 from typing import Callable, TextIO
 
-from .config import DEFAULT_INTERVAL_SECONDS, ProfileConfig, save_profile_config, validate_interval
+from .config import ConfigError, DEFAULT_INTERVAL_SECONDS, ProfileConfig, save_profile_config, validate_interval
 from .token import store_token
 
 
@@ -248,10 +248,8 @@ def _prompt_interval(
         if not value:
             return default
         try:
-            interval = int(value)
+            return validate_interval(int(value))
         except ValueError:
             print("Interval must be a positive number of seconds.", file=output)
-            continue
-        if interval > 0:
-            return interval
-        print("Interval must be a positive number of seconds.", file=output)
+        except ConfigError as exc:
+            print(f"{exc}.", file=output)
